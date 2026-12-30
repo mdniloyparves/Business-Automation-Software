@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   Database,
   Download,
+  MessageSquareMore,
   PlugZap,
   Plus,
   RotateCcw,
@@ -15,8 +16,16 @@ import {
   X,
 } from 'lucide-react';
 import { PRICING_PLANS } from '../data/demoData';
+import {
+  ChatWidgetGenerator,
+  type WidgetCaptureResult,
+  type WidgetLeadSubmission,
+} from './ChatWidgetGenerator';
 import type {
+  ChatWidgetConfig,
+  DashboardModule,
   IntegrationItem,
+  LeadScore,
   Organization,
   SubscriptionPlanId,
   TeamMember,
@@ -46,6 +55,17 @@ interface SettingsModuleProps {
   onExportBackup: () => void;
   onRestoreDemoData: () => void;
   onClearAllData: () => void;
+  widgetConfig: ChatWidgetConfig;
+  onUpdateWidgetConfig: (config: ChatWidgetConfig) => void;
+  onCaptureWidgetLead: (submission: WidgetLeadSubmission) => WidgetCaptureResult;
+  onAppendWidgetAiReply: (
+    result: WidgetCaptureResult,
+    reply: string,
+    leadScore: LeadScore,
+    intent: string,
+    suggestedAction: string
+  ) => void;
+  onNavigateModule: (module: DashboardModule) => void;
 }
 
 export const SettingsModule: React.FC<SettingsModuleProps> = ({
@@ -67,8 +87,13 @@ export const SettingsModule: React.FC<SettingsModuleProps> = ({
   onExportBackup,
   onRestoreDemoData,
   onClearAllData,
+  widgetConfig,
+  onUpdateWidgetConfig,
+  onCaptureWidgetLead,
+  onAppendWidgetAiReply,
+  onNavigateModule,
 }) => {
-  const [activeTab, setActiveTab] = useState<'workspace' | 'team' | 'integrations'>('workspace');
+  const [activeTab, setActiveTab] = useState<'workspace' | 'team' | 'integrations' | 'widget'>('workspace');
   const [toast, setToast] = useState<string | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
 
@@ -90,9 +115,9 @@ export const SettingsModule: React.FC<SettingsModuleProps> = ({
   };
 
   const currentPlan = PRICING_PLANS.find((p) => p.id === selectedPlanId) ?? PRICING_PLANS[1];
-  const contactCap = selectedPlanId === 'starter' ? 1000 : selectedPlanId === 'growth' ? 10000 : null;
-  const runCap = selectedPlanId === 'starter' ? 2500 : selectedPlanId === 'growth' ? 25000 : null;
-  const seatCap = selectedPlanId === 'starter' ? 2 : selectedPlanId === 'growth' ? 10 : null;
+  const contactCap = selectedPlanId === 'starter' ? 1500 : selectedPlanId === 'growth' ? 10000 : null;
+  const runCap = selectedPlanId === 'starter' ? 2500 : selectedPlanId === 'growth' ? 30000 : null;
+  const seatCap = selectedPlanId === 'starter' ? 3 : selectedPlanId === 'growth' ? 15 : null;
 
   const pct = (value: number, cap: number | null) =>
     cap === null ? 12 : Math.min(100, Math.round((value / cap) * 100));
@@ -178,6 +203,18 @@ export const SettingsModule: React.FC<SettingsModuleProps> = ({
           >
             <PlugZap className="h-3.5 w-3.5" />
             Integrations & Webhooks
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('widget')}
+            className={`inline-flex items-center gap-1.5 rounded-md px-4 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
+              activeTab === 'widget'
+                ? 'bg-white text-slate-900 shadow-sm'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <MessageSquareMore className="h-3.5 w-3.5" />
+            AI Chat Widget
           </button>
         </div>
 
@@ -559,6 +596,18 @@ export const SettingsModule: React.FC<SettingsModuleProps> = ({
             )}
           </section>
         </div>
+      )}
+
+      {/* TAB 4: AI Chat Widget Generator */}
+      {activeTab === 'widget' && (
+        <ChatWidgetGenerator
+          organizationName={organization.name}
+          config={widgetConfig}
+          onChangeConfig={onUpdateWidgetConfig}
+          onCaptureWidgetLead={onCaptureWidgetLead}
+          onAppendWidgetAiReply={onAppendWidgetAiReply}
+          onNavigateModule={onNavigateModule}
+        />
       )}
 
       {/* Invite Member Modal */}

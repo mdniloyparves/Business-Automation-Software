@@ -9,6 +9,7 @@ import {
   MessageSquareMore,
   ReceiptText,
   Settings,
+  ShieldCheck,
   TrendingUp,
   X,
   Zap,
@@ -30,6 +31,7 @@ interface SidebarProps {
   onToggleCollapse: () => void;
   onCloseMobile: () => void;
   onSwitchToLanding: () => void;
+  onOpenAdmin: () => void;
 }
 
 const NAV_ITEMS: {
@@ -57,6 +59,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onToggleCollapse,
   onCloseMobile,
   onSwitchToLanding,
+  onOpenAdmin,
 }) => {
   const sidebarBody = (isMobile: boolean) => {
     const isNarrow = !isMobile && collapsed;
@@ -173,16 +176,31 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <button
             type="button"
             onClick={() => {
+              onOpenAdmin();
+              if (isMobile) onCloseMobile();
+            }}
+            title="Open Admin Panel"
+            className={`flex w-full items-center rounded-lg border border-slate-700/80 bg-slate-800/50 text-xs font-medium text-slate-200 transition-colors hover:border-slate-600 hover:bg-slate-800 hover:text-white ${
+              isNarrow ? 'justify-center px-2 py-2.5' : 'gap-2.5 px-3 py-2.5'
+            }`}
+          >
+            <ShieldCheck className="h-4 w-4 shrink-0 text-blue-400" />
+            {!isNarrow && <span className="truncate">Admin Panel</span>}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
               onSwitchToLanding();
               if (isMobile) onCloseMobile();
             }}
-            title="View Landing Page & Pricing"
+            title="Home, Contact & FAQ pages"
             className={`flex w-full items-center rounded-lg border border-slate-700/80 bg-slate-800/50 text-xs font-medium text-slate-200 transition-colors hover:border-slate-600 hover:bg-slate-800 hover:text-white ${
               isNarrow ? 'justify-center px-2 py-2.5' : 'gap-2.5 px-3 py-2.5'
             }`}
           >
             <Globe className="h-4 w-4 shrink-0 text-emerald-400" />
-            {!isNarrow && <span className="truncate">Landing Page View</span>}
+            {!isNarrow && <span className="truncate">Home · Contact · FAQ</span>}
           </button>
 
           {!isNarrow && (

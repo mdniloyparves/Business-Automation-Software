@@ -1,6 +1,6 @@
 {
   "name": "Business Automation Software",
   "description": "All-in-one SaaS platform uniting visual workflow automation, omnichannel AI inbox, CRM lead pipeline, social media marketing, auto-invoicing, and appointment bookings powered by Gemini AI.",
-  "requestFramePermissions": [],
+  "requestFramePermissions": ["microphone"],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

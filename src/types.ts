@@ -1,4 +1,6 @@
-export type AppViewMode = 'landing' | 'dashboard';
+export type AppViewMode = 'landing' | 'dashboard' | 'admin';
+
+export type PublicPage = 'home' | 'contact' | 'faq';
 
 export type DashboardModule =
   | 'overview'
@@ -118,6 +120,22 @@ export interface InboxConversation {
   messages: ChatMessage[];
 }
 
+export type LeadTagColor =
+  | 'slate'
+  | 'blue'
+  | 'emerald'
+  | 'amber'
+  | 'rose'
+  | 'violet'
+  | 'cyan'
+  | 'indigo';
+
+export interface LeadTag {
+  id: string;
+  name: string;
+  color: LeadTagColor;
+}
+
 export interface CrmLead {
   id: string;
   name: string;
@@ -129,8 +147,10 @@ export interface CrmLead {
   score: LeadScore;
   source: ChannelType | 'Website Form' | 'Referral' | 'LinkedIn Ad';
   owner: string;
+  createdAt?: string; // ISO YYYY-MM-DD
   lastActivity: string;
   notes: string;
+  tags?: string[]; // LeadTag IDs
   avatar?: string;
   aiReasoning?: string;
   aiRecommendedStage?: LeadStage;
@@ -254,3 +274,110 @@ export interface PlanDefinition {
   extraNote: string;
   features: string[];
 }
+
+export interface ChatWidgetConfig {
+  widgetId: string;
+  widgetTitle: string;
+  greetingMessage: string;
+  accentColor: string;
+  position: 'bottom-right' | 'bottom-left';
+  captureFields: {
+    name: boolean;
+    email: boolean;
+    phone: boolean;
+    company: boolean;
+  };
+  defaultStage: Extract<LeadStage, 'New Lead' | 'Contacted'>;
+  autoAiReply: boolean;
+  allowedDomain: string;
+}
+
+export type ScoringConditionOperator = 'gte' | 'lte' | 'equals' | 'contains';
+
+export type ScoringTemperatureAction =
+  | 'promote'
+  | 'demote'
+  | 'set_hot'
+  | 'set_warm'
+  | 'set_cold'
+  | 'unchanged';
+
+export interface LeadScoringRule {
+  id: string;
+  name: string;
+  eventType: string;
+  active: boolean;
+  conditionField: string;
+  conditionOperator: ScoringConditionOperator;
+  conditionValue: string;
+  scoreAction: ScoringTemperatureAction;
+  valueDelta: number;
+  matchesCount: number;
+  lastTriggered?: string;
+}
+
+export interface ScoringEventLog {
+  id: string;
+  timestamp: string;
+  eventType: string;
+  leadId: string;
+  leadName: string;
+  leadCompany: string;
+  ruleName: string;
+  previousScore: LeadScore;
+  nextScore: LeadScore;
+  previousValue: number;
+  nextValue: number;
+}
+
+export type FaqCategory = 'General' | 'Automation & AI' | 'Billing & Plans' | 'Security & Support';
+
+export interface FaqItem {
+  id: string;
+  category: FaqCategory;
+  question: string;
+  answer: string;
+  published: boolean;
+  updatedAt: string;
+}
+
+export interface ContactMessage {
+  id: string;
+  name: string;
+  email: string;
+  subject: string;
+  message: string;
+  status: 'unread' | 'read' | 'replied';
+  createdAt: string;
+}
+
+export interface PublicSiteSettings {
+  brandName: string;
+  contactEmail: string;
+  heroTitle: string;
+  heroSubtitle: string;
+  supportHours: string;
+  responseSla: string;
+  locationLabel: string;
+  announcement: string;
+}
+
+export type EmailTemplateCategory =
+  | 'Follow-Up'
+  | 'Proposal'
+  | 'Pricing'
+  | 'Meeting'
+  | 'Onboarding'
+  | 'Custom';
+
+export interface EmailTemplate {
+  id: string;
+  name: string;
+  category: EmailTemplateCategory;
+  subject: string;
+  body: string;
+  updatedAt: string;
+}
+
+
+

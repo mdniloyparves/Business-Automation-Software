@@ -1,32 +1,87 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
   ArrowRight,
   Check,
+  ChevronDown,
   Copy,
   Download,
+  FileSpreadsheet,
+  FileText,
+  Filter,
   Flame,
   Loader2,
   Mail,
   MessageSquareMore,
   Phone,
   Plus,
+  Printer,
   ReceiptText,
   Search,
   Snowflake,
   Sparkles,
   Sun,
+  Tag,
   Trash2,
   Upload,
+  User,
   X,
+  Zap,
 } from 'lucide-react';
 import { formatCurrency } from '../data/demoData';
-import type { CrmLead, LeadScore, LeadStage } from '../types';
+import {
+  CSV_COLUMNS,
+  CrmCsvExportModal,
+  buildStageSummarySheet,
+  type ExportFileFormat,
+} from './CrmCsvExportModal';
+import {
+  buildCsvBlob,
+  buildXlsxBlob,
+  downloadBlob,
+} from '../utils/crmExport';
+import { CrmProposalModal } from './CrmProposalModal';
+import { CrmScoringRulesModal } from './CrmScoringRulesModal';
+import { CrmTagsModal, getTagStyle } from './CrmTagsModal';
+import { EmailTemplateManagerModal } from './EmailTemplateManagerModal';
+import { VoiceRecorderButton } from './VoiceRecorderButton';
+import type {
+  CrmLead,
+  EmailTemplate,
+  LeadScore,
+  LeadScoringRule,
+  LeadStage,
+  LeadTag,
+  ScoringEventLog,
+} from '../types';
 
 interface CrmModuleProps {
   organizationName?: string;
   leads: CrmLead[];
+  leadTags?: LeadTag[];
+  emailTemplates?: EmailTemplate[];
+  onSaveEmailTemplate?: (template: EmailTemplate) => void;
+  onDeleteEmailTemplate?: (templateId: string) => void;
+  onCreateTag?: (tag: LeadTag) => void;
+  onUpdateTag?: (tag: LeadTag) => void;
+  onDeleteTag?: (tagId: string) => void;
+  scoringRules?: LeadScoringRule[];
+  scoringLogs?: ScoringEventLog[];
+  onAddScoringRule?: (rule: LeadScoringRule) => void;
+  onToggleScoringRule?: (id: string) => void;
+  onDeleteScoringRule?: (id: string) => void;
+  onDispatchScoringWebhook?: (
+    leadId: string,
+    eventType: string,
+    payload: Record<string, unknown>
+  ) => {
+    matchedRules: string[];
+    nextScore: LeadScore;
+    nextValue: number;
+    previousScore: LeadScore;
+    previousValue: number;
+  } | null;
   onAddLead: (lead: CrmLead) => void;
   onBulkAddLeads?: (leads: CrmLead[]) => void;
   onUpdateLead: (lead: CrmLead) => void;
@@ -38,6 +93,33 @@ interface CrmModuleProps {
 }
 
 const STAGES: LeadStage[] = ['New Lead', 'Contacted', 'Proposal Sent', 'Closed Won'];
+
+const STAGE_STYLES: Record<LeadStage, { bar: string; dot: string; activeRing: string; text: string }> = {
+  'New Lead': {
+    bar: 'bg-slate-400',
+    dot: 'bg-slate-400',
+    activeRing: 'border-slate-400 bg-slate-50',
+    text: 'text-slate-700',
+  },
+  Contacted: {
+    bar: 'bg-blue-500',
+    dot: 'bg-blue-500',
+    activeRing: 'border-blue-400 bg-blue-50/70',
+    text: 'text-blue-700',
+  },
+  'Proposal Sent': {
+    bar: 'bg-amber-500',
+    dot: 'bg-amber-500',
+    activeRing: 'border-amber-400 bg-amber-50/70',
+    text: 'text-amber-700',
+  },
+  'Closed Won': {
+    bar: 'bg-emerald-500',
+    dot: 'bg-emerald-500',
+    activeRing: 'border-emerald-400 bg-emerald-50/70',
+    text: 'text-emerald-700',
+  },
+};
 
 function getScoreBadge(score: LeadScore) {
   if (score === 'Hot') {
@@ -138,6 +220,7 @@ function parseLeadsFromCsv(raw: string): CrmLead[] {
         score,
         source: 'Website Form',
         owner: 'Elena Rostova',
+        createdAt: new Date().toISOString().split('T')[0],
         lastActivity: 'Imported via CSV',
         notes: (notesI >= 0 ? cols[notesI] : '')?.trim() || '',
       };
@@ -153,6 +236,19 @@ Devon Brooks,Harbor Creative,devon@harborcreative.io,+1 206 555 0171,2400,Propos
 export const CrmModule: React.FC<CrmModuleProps> = ({
   organizationName = 'Business Automation Software',
   leads,
+  leadTags = [],
+  emailTemplates = [],
+  onSaveEmailTemplate,
+  onDeleteEmailTemplate,
+  onCreateTag,
+  onUpdateTag,
+  onDeleteTag,
+  scoringRules = [],
+  scoringLogs = [],
+  onAddScoringRule,
+  onToggleScoringRule,
+  onDeleteScoringRule,
+  onDispatchScoringWebhook,
   onAddLead,
   onBulkAddLeads,
   onUpdateLead,
@@ -164,21 +260,83 @@ export const CrmModule: React.FC<CrmModuleProps> = ({
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [scoreFilter, setScoreFilter] = useState<'All' | LeadScore>('All');
+  const [ownerFilter, setOwnerFilter] = useState<string>('All');
+  const [selectedTagIds, setSelectedTagIds] = useState<string[]>([]);
+  const [showFilterMenu, setShowFilterMenu] = useState(false);
+  const [showTagsModal, setShowTagsModal] = useState(false);
+  const [showTemplateModal, setShowTemplateModal] = useState(false);
+  const [focusedStage, setFocusedStage] = useState<LeadStage | null>(null);
   const [selectedLeadId, setSelectedLeadId] = useState<string | null>(null);
   const [draggedLeadId, setDraggedLeadId] = useState<string | null>(null);
   const [dropTargetStage, setDropTargetStage] = useState<LeadStage | null>(null);
   const [showAddModal, setShowAddModal] = useState(false);
 
-  // CSV Import Modal state
+  // CSV Import & Export Report state
   const [showCsvModal, setShowCsvModal] = useState(false);
   const [csvText, setCsvText] = useState('');
   const [csvNotice, setCsvNotice] = useState<string | null>(null);
+  const [showExportMenu, setShowExportMenu] = useState(false);
+  const [showCsvExportModal, setShowCsvExportModal] = useState(false);
+  const [exportModalInitialFormat, setExportModalInitialFormat] =
+    useState<ExportFileFormat>('xlsx');
+  const [showPdfReportModal, setShowPdfReportModal] = useState(false);
+  const [showProposalModal, setShowProposalModal] = useState(false);
+  const [proposalLeadId, setProposalLeadId] = useState<string | null>(null);
+  const [showScoringModal, setShowScoringModal] = useState(false);
+  const exportMenuRef = useRef<HTMLDivElement | null>(null);
+  const filterMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!showExportMenu && !showFilterMenu) return;
+    const handleClickOutside = (e: MouseEvent) => {
+      if (
+        showExportMenu &&
+        exportMenuRef.current &&
+        !exportMenuRef.current.contains(e.target as Node)
+      ) {
+        setShowExportMenu(false);
+      }
+      if (
+        showFilterMenu &&
+        filterMenuRef.current &&
+        !filterMenuRef.current.contains(e.target as Node)
+      ) {
+        setShowFilterMenu(false);
+      }
+    };
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setShowExportMenu(false);
+        setShowFilterMenu(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    document.addEventListener('keydown', handleEsc);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('keydown', handleEsc);
+    };
+  }, [showExportMenu, showFilterMenu]);
 
   // AI Lead Scoring & Outreach state
   const [aiChannel, setAiChannel] = useState<'Email' | 'WhatsApp'>('Email');
   const [aiLoading, setAiLoading] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
   const [copiedDraft, setCopiedDraft] = useState(false);
+  const [drawerVoiceError, setDrawerVoiceError] = useState<string | null>(null);
+  const [drawerVoiceNotice, setDrawerVoiceNotice] = useState<string | null>(null);
+  const [addModalVoiceError, setAddModalVoiceError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setDrawerVoiceError(null);
+    setDrawerVoiceNotice(null);
+  }, [selectedLeadId]);
+
+  useEffect(() => {
+    if (!showAddModal) {
+      setAddModalVoiceError(null);
+    }
+  }, [showAddModal]);
 
   const [formState, setFormState] = useState({
     name: '',
@@ -190,20 +348,102 @@ export const CrmModule: React.FC<CrmModuleProps> = ({
     stage: 'New Lead' as LeadStage,
     source: 'Website Form' as CrmLead['source'],
     notes: '',
+    tags: [] as string[],
   });
+
+  const tagMap = useMemo(() => {
+    const map = new Map<string, LeadTag>();
+    for (const tag of leadTags) {
+      map.set(tag.id, tag);
+    }
+    return map;
+  }, [leadTags]);
+
+  const tagCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const tag of leadTags) {
+      counts.set(tag.id, 0);
+    }
+    for (const lead of leads) {
+      for (const id of lead.tags ?? []) {
+        if (counts.has(id)) {
+          counts.set(id, (counts.get(id) ?? 0) + 1);
+        }
+      }
+    }
+    return counts;
+  }, [leadTags, leads]);
+
+  // Keep selectedTagIds pruned if a tag is deleted from the manager
+  useEffect(() => {
+    setSelectedTagIds((prev) => {
+      const next = prev.filter((id) => tagMap.has(id));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [tagMap]);
+
+  const toggleTagFilter = (tagId: string) => {
+    setSelectedTagIds((prev) =>
+      prev.includes(tagId) ? prev.filter((id) => id !== tagId) : [...prev, tagId]
+    );
+  };
+
+  const toggleLeadTag = (lead: CrmLead, tagId: string) => {
+    const current = lead.tags ?? [];
+    const next = current.includes(tagId)
+      ? current.filter((id) => id !== tagId)
+      : [...current, tagId];
+    onUpdateLead({ ...lead, tags: next });
+  };
+
+  const ownerOptions = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const lead of leads) {
+      const name = lead.owner?.trim();
+      if (!name) continue;
+      counts.set(name, (counts.get(name) ?? 0) + 1);
+    }
+    return Array.from(counts.entries())
+      .map(([name, count]) => ({ name, count }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }, [leads]);
+
+  const scoreCounts = useMemo(() => {
+    return {
+      All: leads.length,
+      Hot: leads.filter((l) => l.score === 'Hot').length,
+      Warm: leads.filter((l) => l.score === 'Warm').length,
+      Cold: leads.filter((l) => l.score === 'Cold').length,
+    };
+  }, [leads]);
+
+  const activeQuickFilterCount =
+    (scoreFilter !== 'All' ? 1 : 0) +
+    (ownerFilter !== 'All' ? 1 : 0) +
+    selectedTagIds.length;
 
   const filteredLeads = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return leads.filter((lead) => {
       const matchesScore = scoreFilter === 'All' || lead.score === scoreFilter;
+      const matchesOwner = ownerFilter === 'All' || lead.owner === ownerFilter;
+      const leadTagIds = lead.tags ?? [];
+      const matchesTags =
+        selectedTagIds.length === 0 ||
+        selectedTagIds.some((id) => leadTagIds.includes(id));
+      const tagText = leadTagIds
+        .map((id) => tagMap.get(id)?.name.toLowerCase() ?? '')
+        .join(' ');
       const matchesQuery =
         !q ||
         lead.name.toLowerCase().includes(q) ||
         lead.company.toLowerCase().includes(q) ||
-        lead.email.toLowerCase().includes(q);
-      return matchesScore && matchesQuery;
+        lead.email.toLowerCase().includes(q) ||
+        lead.owner.toLowerCase().includes(q) ||
+        tagText.includes(q);
+      return matchesScore && matchesOwner && matchesTags && matchesQuery;
     });
-  }, [leads, searchQuery, scoreFilter]);
+  }, [leads, searchQuery, scoreFilter, ownerFilter, selectedTagIds, tagMap]);
 
   const selectedLead = useMemo(
     () => leads.find((l) => l.id === selectedLeadId) ?? null,
@@ -213,6 +453,29 @@ export const CrmModule: React.FC<CrmModuleProps> = ({
   const parsedCsvPreview = useMemo(() => parseLeadsFromCsv(csvText), [csvText]);
 
   const totalPipelineValue = filteredLeads.reduce((acc, l) => acc + l.value, 0);
+
+  const reportSummary = useMemo(() => {
+    const byStage = STAGES.map((stage) => {
+      const stageLeads = filteredLeads.filter((l) => l.stage === stage);
+      const value = stageLeads.reduce((sum, l) => sum + l.value, 0);
+      const share = totalPipelineValue > 0 ? Math.round((value / totalPipelineValue) * 100) : 0;
+      return { stage, count: stageLeads.length, value, share };
+    });
+    const closedWonValue = byStage.find((s) => s.stage === 'Closed Won')?.value ?? 0;
+    const hotCount = filteredLeads.filter((l) => l.score === 'Hot').length;
+    const avgDeal = filteredLeads.length > 0 ? totalPipelineValue / filteredLeads.length : 0;
+    return {
+      byStage,
+      closedWonValue,
+      hotCount,
+      avgDeal,
+      generatedAt: new Date().toLocaleDateString('en-US', {
+        year: 'numeric',
+        month: 'long',
+        day: 'numeric',
+      }),
+    };
+  }, [filteredLeads, totalPipelineValue]);
 
   const handleCreateLead = (e: React.FormEvent) => {
     e.preventDefault();
@@ -228,8 +491,10 @@ export const CrmModule: React.FC<CrmModuleProps> = ({
       score: formState.score,
       source: formState.source,
       owner: 'Elena Rostova',
+      createdAt: new Date().toISOString().split('T')[0],
       lastActivity: 'Just now',
       notes: formState.notes.trim(),
+      tags: formState.tags,
     };
     onAddLead(newLead);
     setFormState({
@@ -242,27 +507,78 @@ export const CrmModule: React.FC<CrmModuleProps> = ({
       stage: 'New Lead',
       source: 'Website Form',
       notes: '',
+      tags: [],
     });
     setShowAddModal(false);
     setSelectedLeadId(newLead.id);
   };
 
-  const handleExportCsv = () => {
-    const escape = (v: string | number) => `"${String(v ?? '').replace(/"/g, '""')}"`;
-    const headers = ['Name', 'Company', 'Email', 'Phone', 'Value', 'Stage', 'Score', 'Source', 'Notes'];
-    const rows = filteredLeads.map((l) =>
-      [l.name, l.company, l.email, l.phone, l.value, l.stage, l.score, l.source, l.notes]
-        .map(escape)
-        .join(',')
+  const handleOpenCsvExportModal = (format: ExportFileFormat = 'csv') => {
+    setShowExportMenu(false);
+    setShowPdfReportModal(false);
+    setExportModalInitialFormat(format);
+    setShowCsvExportModal(true);
+  };
+
+  const handleQuickExportPipeline = (format: ExportFileFormat) => {
+    setShowExportMenu(false);
+    if (filteredLeads.length === 0) {
+      setCsvNotice('No leads match the current filter to export.');
+      setTimeout(() => setCsvNotice(null), 3500);
+      return;
+    }
+
+    const cols = CSV_COLUMNS.filter((c) => c.defaultSelected);
+    const headers = cols.map((c) => c.label);
+    const rows = filteredLeads.map((lead) =>
+      cols.map((c) => {
+        if (c.key === 'tags') {
+          return (lead.tags ?? [])
+            .map((id) => tagMap.get(id)?.name)
+            .filter((name): name is string => Boolean(name))
+            .join(', ');
+        }
+        return c.getValue(lead);
+      })
     );
-    const csv = [headers.join(','), ...rows].join('\n');
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `crm-pipeline-leads-${new Date().toISOString().split('T')[0]}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
+    const summaryRow = cols.map((col, idx) => {
+      if (idx === 0) return `TOTAL (${filteredLeads.length} leads)`;
+      if (col.key === 'value') return totalPipelineValue;
+      return '';
+    });
+    const dateTag = new Date().toISOString().split('T')[0];
+
+    if (format === 'xlsx') {
+      const filename = `crm-pipeline-${dateTag}.xlsx`;
+      const blob = buildXlsxBlob(
+        [
+          {
+            name: 'Pipeline Deals',
+            headers,
+            rows,
+            summaryRow,
+          },
+          buildStageSummarySheet(filteredLeads),
+        ],
+        { includeHeader: true, sanitizeFormulas: true }
+      );
+      downloadBlob(blob, filename);
+      setCsvNotice(
+        `Downloaded ${filteredLeads.length} lead${filteredLeads.length === 1 ? '' : 's'} as Excel workbook (${filename}).`
+      );
+    } else {
+      const filename = `crm-pipeline-${dateTag}.csv`;
+      const blob = buildCsvBlob(headers, rows, {
+        includeHeader: true,
+        summaryRow,
+        sanitizeFormulas: true,
+      });
+      downloadBlob(blob, filename);
+      setCsvNotice(
+        `Downloaded ${filteredLeads.length} lead${filteredLeads.length === 1 ? '' : 's'} as CSV (${filename}).`
+      );
+    }
+    setTimeout(() => setCsvNotice(null), 3500);
   };
 
   const handleDownloadSampleCsv = () => {
@@ -385,22 +701,276 @@ export const CrmModule: React.FC<CrmModuleProps> = ({
             />
           </div>
 
-          <div className="inline-flex items-center gap-1 rounded-lg bg-slate-100 p-1">
-            {(['All', 'Hot', 'Warm', 'Cold'] as const).map((tier) => (
-              <button
-                key={tier}
-                type="button"
-                onClick={() => setScoreFilter(tier)}
-                className={`rounded-md px-3 py-1 text-xs font-semibold transition-colors ${
-                  scoreFilter === tier
-                    ? 'bg-white text-slate-900 shadow-sm'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
+          <div className="relative" ref={filterMenuRef}>
+            <button
+              type="button"
+              onClick={() => setShowFilterMenu((v) => !v)}
+              aria-haspopup="menu"
+              aria-expanded={showFilterMenu}
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
+                activeQuickFilterCount > 0
+                  ? 'border-blue-300 bg-blue-50 text-blue-700 hover:bg-blue-100'
+                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              <Filter className="h-3.5 w-3.5" />
+              <span>
+                Filter{activeQuickFilterCount > 0 ? ` (${activeQuickFilterCount})` : ''}
+              </span>
+              <ChevronDown
+                className={`h-3.5 w-3.5 transition-transform ${showFilterMenu ? 'rotate-180' : ''}`}
+              />
+            </button>
+
+            {showFilterMenu && (
+              <div
+                role="menu"
+                className="absolute left-0 z-30 mt-1.5 w-72 overflow-hidden rounded-xl border border-slate-200 bg-white p-3.5 shadow-lg space-y-4"
               >
-                {tier}
-              </button>
-            ))}
+                {/* Score section */}
+                <div>
+                  <div className="mb-2 flex items-center justify-between">
+                    <span className="text-[11px] font-semibold text-slate-500">Lead Score</span>
+                    {scoreFilter !== 'All' && (
+                      <button
+                        type="button"
+                        onClick={() => setScoreFilter('All')}
+                        className="text-[11px] font-medium text-blue-700 hover:text-blue-900"
+                      >
+                        Clear
+                      </button>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {(['All', 'Hot', 'Warm', 'Cold'] as const).map((tier) => {
+                      const active = scoreFilter === tier;
+                      const Icon =
+                        tier === 'Hot'
+                          ? Flame
+                          : tier === 'Warm'
+                            ? Sun
+                            : tier === 'Cold'
+                              ? Snowflake
+                              : null;
+                      const iconColor =
+                        tier === 'Hot'
+                          ? 'text-rose-500'
+                          : tier === 'Warm'
+                            ? 'text-amber-500'
+                            : 'text-slate-400';
+                      return (
+                        <button
+                          key={tier}
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={active}
+                          onClick={() => setScoreFilter(tier)}
+                          className={`flex items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                            active
+                              ? 'border-blue-500 bg-blue-50 text-blue-800 font-semibold'
+                              : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                          }`}
+                        >
+                          <span className="inline-flex items-center gap-1.5">
+                            {Icon && <Icon className={`h-3.5 w-3.5 ${iconColor}`} />}
+                            {tier}
+                          </span>
+                          <span className="font-mono text-[11px] text-slate-400 tabular-nums">
+                            {scoreCounts[tier]}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Owner section */}
+                <div className="border-t border-slate-100 pt-3">
+                  <div className="mb-2 flex items-center justify-between">
+                    <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-500">
+                      <User className="h-3 w-3" />
+                      Owner
+                    </span>
+                    {ownerFilter !== 'All' && (
+                      <button
+                        type="button"
+                        onClick={() => setOwnerFilter('All')}
+                        className="text-[11px] font-medium text-blue-700 hover:text-blue-900"
+                      >
+                        Clear
+                      </button>
+                    )}
+                  </div>
+                  <div className="max-h-44 space-y-1 overflow-y-auto pr-0.5">
+                    <button
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={ownerFilter === 'All'}
+                      onClick={() => setOwnerFilter('All')}
+                      className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-xs transition-colors ${
+                        ownerFilter === 'All'
+                          ? 'bg-blue-50 font-semibold text-blue-800'
+                          : 'text-slate-700 hover:bg-slate-50'
+                      }`}
+                    >
+                      <span>All Owners</span>
+                      <span className="font-mono text-[11px] text-slate-400 tabular-nums">
+                        {leads.length}
+                      </span>
+                    </button>
+                    {ownerOptions.map((owner) => {
+                      const active = ownerFilter === owner.name;
+                      return (
+                        <button
+                          key={owner.name}
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={active}
+                          onClick={() => setOwnerFilter(owner.name)}
+                          className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-xs transition-colors ${
+                            active
+                              ? 'bg-blue-50 font-semibold text-blue-800'
+                              : 'text-slate-700 hover:bg-slate-50'
+                          }`}
+                        >
+                          <span className="inline-flex items-center gap-1.5 truncate">
+                            {active && <Check className="h-3.5 w-3.5 shrink-0 text-blue-600" />}
+                            <span className="truncate">{owner.name}</span>
+                          </span>
+                          <span className="font-mono text-[11px] text-slate-400 tabular-nums shrink-0 ml-2">
+                            {owner.count}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Tags section */}
+                <div className="border-t border-slate-100 pt-3">
+                  <div className="mb-2 flex items-center justify-between">
+                    <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-500">
+                      <Tag className="h-3 w-3" />
+                      Tags &amp; Badges
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowFilterMenu(false);
+                        setShowTagsModal(true);
+                      }}
+                      className="text-[11px] font-medium text-blue-700 hover:text-blue-900"
+                    >
+                      Manage
+                    </button>
+                  </div>
+                  {leadTags.length === 0 ? (
+                    <p className="text-[11px] text-slate-400">
+                      No custom tags yet. Click Manage to create one.
+                    </p>
+                  ) : (
+                    <div className="flex flex-wrap gap-1.5">
+                      {leadTags.map((tag) => {
+                        const style = getTagStyle(tag.color);
+                        const active = selectedTagIds.includes(tag.id);
+                        const count = tagCounts.get(tag.id) ?? 0;
+                        return (
+                          <button
+                            key={tag.id}
+                            type="button"
+                            aria-pressed={active}
+                            onClick={() => toggleTagFilter(tag.id)}
+                            className={`inline-flex items-center gap-1.5 rounded border px-2 py-1 text-[11px] font-semibold transition-colors ${
+                              active ? style.activeBadge : `${style.badge} hover:opacity-85`
+                            }`}
+                          >
+                            {!active && (
+                              <span
+                                className={`h-1.5 w-1.5 shrink-0 rounded-full ${style.dot}`}
+                                aria-hidden="true"
+                              />
+                            )}
+                            <span>{tag.name}</span>
+                            <span
+                              className={`font-mono text-[10px] tabular-nums ${
+                                active ? 'text-white/80' : 'opacity-65'
+                              }`}
+                            >
+                              {count}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {/* Dropdown Footer */}
+                <div className="flex items-center justify-between border-t border-slate-100 pt-2.5">
+                  <button
+                    type="button"
+                    disabled={activeQuickFilterCount === 0}
+                    onClick={() => {
+                      setScoreFilter('All');
+                      setOwnerFilter('All');
+                      setSelectedTagIds([]);
+                    }}
+                    className="text-xs font-medium text-slate-500 transition-colors hover:text-slate-900 disabled:opacity-40"
+                  >
+                    Reset filters
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowFilterMenu(false)}
+                    className="rounded-lg bg-slate-900 px-3 py-1 text-xs font-semibold text-white transition-colors hover:bg-slate-800"
+                  >
+                    Done
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
+
+          {activeQuickFilterCount > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-500">
+              {scoreFilter !== 'All' && <span className="font-medium text-slate-800">{scoreFilter}</span>}
+              {scoreFilter !== 'All' && (ownerFilter !== 'All' || selectedTagIds.length > 0) && (
+                <span aria-hidden="true" className="text-slate-300">·</span>
+              )}
+              {ownerFilter !== 'All' && <span className="font-medium text-slate-800">{ownerFilter}</span>}
+              {ownerFilter !== 'All' && selectedTagIds.length > 0 && (
+                <span aria-hidden="true" className="text-slate-300">·</span>
+              )}
+              {selectedTagIds.map((id, idx) => {
+                const tag = tagMap.get(id);
+                if (!tag) return null;
+                return (
+                  <React.Fragment key={id}>
+                    {idx > 0 && <span aria-hidden="true" className="text-slate-300">·</span>}
+                    <span className="inline-flex items-center gap-1 font-medium text-slate-800">
+                      <span
+                        className={`h-1.5 w-1.5 rounded-full ${getTagStyle(tag.color).dot}`}
+                        aria-hidden="true"
+                      />
+                      {tag.name}
+                    </span>
+                  </React.Fragment>
+                );
+              })}
+              <span aria-hidden="true" className="text-slate-300">·</span>
+              <button
+                type="button"
+                onClick={() => {
+                  setScoreFilter('All');
+                  setOwnerFilter('All');
+                  setSelectedTagIds([]);
+                }}
+                className="font-medium text-blue-700 hover:text-blue-900"
+              >
+                Clear
+              </button>
+            </div>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
@@ -412,20 +982,122 @@ export const CrmModule: React.FC<CrmModuleProps> = ({
           </p>
           <button
             type="button"
+            onClick={() => setShowTagsModal(true)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap"
+          >
+            <Tag className="h-3.5 w-3.5 text-blue-600" />
+            Tags ({leadTags.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowTemplateModal(true)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap"
+          >
+            <FileText className="h-3.5 w-3.5 text-slate-600" />
+            Templates ({emailTemplates.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowScoringModal(true)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap"
+          >
+            <Zap className="h-3.5 w-3.5 text-amber-500" />
+            Scoring Rules ({scoringRules.filter((r) => r.active).length})
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setProposalLeadId(null);
+              setShowProposalModal(true);
+            }}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-semibold text-blue-700 transition-colors hover:bg-blue-100 whitespace-nowrap"
+          >
+            <Sparkles className="h-3.5 w-3.5" />
+            AI Proposal
+          </button>
+          <button
+            type="button"
             onClick={() => setShowCsvModal(true)}
             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap"
           >
             <Upload className="h-3.5 w-3.5" />
             Import CSV
           </button>
-          <button
-            type="button"
-            onClick={handleExportCsv}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap"
-          >
-            <Download className="h-3.5 w-3.5" />
-            Export CSV
-          </button>
+          <div className="relative" ref={exportMenuRef}>
+            <button
+              type="button"
+              onClick={() => setShowExportMenu((v) => !v)}
+              aria-haspopup="menu"
+              aria-expanded={showExportMenu}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-800 transition-colors hover:bg-emerald-100 whitespace-nowrap"
+            >
+              <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-600" />
+              Export CSV / Excel
+              <ChevronDown className={`h-3.5 w-3.5 text-emerald-600 transition-transform ${showExportMenu ? 'rotate-180' : ''}`} />
+            </button>
+
+            {showExportMenu && (
+              <div
+                role="menu"
+                className="absolute right-0 z-30 mt-1.5 w-64 overflow-hidden rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg"
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => handleQuickExportPipeline('xlsx')}
+                  className="flex w-full items-start gap-2.5 rounded-lg px-3 py-2 text-left transition-colors hover:bg-emerald-50/70"
+                >
+                  <FileSpreadsheet className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
+                  <div>
+                    <p className="text-xs font-semibold text-slate-900">Download Excel (.xlsx)</p>
+                    <p className="text-[11px] text-slate-500">Deals &amp; stage summary workbook</p>
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => handleQuickExportPipeline('csv')}
+                  className="flex w-full items-start gap-2.5 rounded-lg px-3 py-2 text-left transition-colors hover:bg-slate-50"
+                >
+                  <Download className="mt-0.5 h-4 w-4 shrink-0 text-slate-700" />
+                  <div>
+                    <p className="text-xs font-semibold text-slate-900">Download CSV (.csv)</p>
+                    <p className="text-[11px] text-slate-500">Instant UTF-8 export ({filteredLeads.length} leads)</p>
+                  </div>
+                </button>
+                <div className="my-1 border-t border-slate-100" />
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => handleOpenCsvExportModal('xlsx')}
+                  className="flex w-full items-start gap-2.5 rounded-lg px-3 py-2 text-left transition-colors hover:bg-slate-50"
+                >
+                  <FileSpreadsheet className="mt-0.5 h-4 w-4 shrink-0 text-blue-600" />
+                  <div>
+                    <p className="text-xs font-semibold text-slate-900">Custom CSV / Excel...</p>
+                    <p className="text-[11px] text-slate-500">
+                      Date range filter &amp; selective columns
+                    </p>
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setShowExportMenu(false);
+                    setShowPdfReportModal(true);
+                  }}
+                  className="flex w-full items-start gap-2.5 rounded-lg px-3 py-2 text-left transition-colors hover:bg-slate-50"
+                >
+                  <FileText className="mt-0.5 h-4 w-4 shrink-0 text-slate-500" />
+                  <div>
+                    <p className="text-xs font-semibold text-slate-900">Export PDF Report</p>
+                    <p className="text-[11px] text-slate-500">Client-ready printable summary</p>
+                  </div>
+                </button>
+              </div>
+            )}
+          </div>
           <button
             type="button"
             onClick={() => setShowAddModal(true)}
@@ -444,12 +1116,119 @@ export const CrmModule: React.FC<CrmModuleProps> = ({
         </div>
       )}
 
+      {/* Revenue Breakdown Summary Bar */}
+      <section
+        aria-label="CRM pipeline revenue breakdown"
+        className="rounded-xl border border-slate-200 bg-white p-4 sm:p-5"
+      >
+        <div className="flex flex-col justify-between gap-2 sm:flex-row sm:items-baseline">
+          <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+            <h2 className="font-display text-sm font-semibold text-slate-900">
+              Revenue Breakdown by Stage
+            </h2>
+            <p className="text-xs text-slate-500 tabular-nums">
+              <span className="font-mono font-semibold text-slate-900">
+                {formatCurrency(totalPipelineValue)}
+              </span>{' '}
+              total
+              <span aria-hidden="true" className="mx-1.5 text-slate-300">·</span>
+              {filteredLeads.length} {filteredLeads.length === 1 ? 'lead' : 'leads'}
+              <span aria-hidden="true" className="mx-1.5 text-slate-300">·</span>
+              Avg {formatCurrency(Math.round(reportSummary.avgDeal))}
+              {(activeQuickFilterCount > 0 || searchQuery.trim() !== '') && (
+                <span className="ml-1.5 text-slate-400">(filtered)</span>
+              )}
+            </p>
+          </div>
+
+          <p className="text-xs text-slate-500 tabular-nums">
+            Closed Won:{' '}
+            <span className="font-mono font-semibold text-emerald-700">
+              {formatCurrency(reportSummary.closedWonValue)}
+            </span>
+            {totalPipelineValue > 0 && (
+              <span className="ml-1 text-slate-400">
+                ({Math.round((reportSummary.closedWonValue / totalPipelineValue) * 100)}%)
+              </span>
+            )}
+          </p>
+        </div>
+
+        {/* Proportional stage value bar */}
+        <div
+          className="mt-3.5 flex h-2.5 w-full overflow-hidden rounded-full bg-slate-100"
+          role="img"
+          aria-label={reportSummary.byStage
+            .map((s) => `${s.stage}: ${formatCurrency(s.value)} (${s.share}%)`)
+            .join(', ')}
+        >
+          {totalPipelineValue > 0 ? (
+            reportSummary.byStage.map((item) => {
+              if (item.value <= 0) return null;
+              const widthPct = (item.value / totalPipelineValue) * 100;
+              const isDimmed = focusedStage !== null && focusedStage !== item.stage;
+              return (
+                <div
+                  key={item.stage}
+                  style={{ width: `${widthPct}%` }}
+                  title={`${item.stage}: ${formatCurrency(item.value)} · ${item.count} ${item.count === 1 ? 'lead' : 'leads'} (${item.share}%)`}
+                  className={`h-full transition-all duration-300 first:rounded-l-full last:rounded-r-full ${STAGE_STYLES[item.stage].bar} ${
+                    isDimmed ? 'opacity-30' : 'opacity-100'
+                  }`}
+                />
+              );
+            })
+          ) : (
+            <div className="h-full w-full bg-slate-200/70" />
+          )}
+        </div>
+
+        {/* Per-stage value & lead count breakdown */}
+        <div className="mt-4 grid grid-cols-2 gap-3 lg:grid-cols-4">
+          {reportSummary.byStage.map((item) => {
+            const style = STAGE_STYLES[item.stage];
+            const isSelected = focusedStage === item.stage;
+            return (
+              <button
+                key={item.stage}
+                type="button"
+                aria-pressed={isSelected}
+                onClick={() => setFocusedStage(isSelected ? null : item.stage)}
+                className={`rounded-lg border px-3.5 py-2.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
+                  isSelected
+                    ? style.activeRing
+                    : 'border-slate-200/80 bg-slate-50/60 hover:border-slate-300 hover:bg-slate-50'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="flex items-center gap-2 text-xs font-medium text-slate-600 truncate">
+                    <span className={`h-2 w-2 shrink-0 rounded-full ${style.dot}`} aria-hidden="true" />
+                    <span className="truncate">{item.stage}</span>
+                  </span>
+                  <span className="font-mono text-[11px] font-medium text-slate-400 tabular-nums shrink-0">
+                    {item.share}%
+                  </span>
+                </div>
+                <p className="mt-1.5 font-mono text-base font-semibold text-slate-900 tabular-nums">
+                  {formatCurrency(item.value)}
+                </p>
+                <p className="mt-0.5 text-[11px] text-slate-500 tabular-nums">
+                  {item.count} {item.count === 1 ? 'lead' : 'leads'}
+                </p>
+              </button>
+            );
+          })}
+        </div>
+      </section>
+
       {/* Kanban Board */}
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">
         {STAGES.map((stage, stageIdx) => {
           const stageLeads = filteredLeads.filter((l) => l.stage === stage);
           const stageValue = stageLeads.reduce((acc, l) => acc + l.value, 0);
           const isDropZone = dropTargetStage === stage;
+          const isFocused = focusedStage === stage;
+          const isDimmed = focusedStage !== null && !isFocused;
 
           return (
             <div
@@ -467,11 +1246,13 @@ export const CrmModule: React.FC<CrmModuleProps> = ({
                   setDraggedLeadId(null);
                 }
               }}
-              className={`flex min-h-[420px] flex-col rounded-xl border p-3 transition-colors ${
+              className={`flex min-h-[420px] flex-col rounded-xl border p-3 transition-all ${
                 isDropZone
                   ? 'border-blue-400 bg-blue-50/50'
-                  : 'border-slate-200 bg-slate-100/70'
-              }`}
+                  : isFocused
+                    ? `${STAGE_STYLES[stage].activeRing} ring-1 ring-slate-300/60`
+                    : 'border-slate-200 bg-slate-100/70'
+              } ${isDimmed ? 'opacity-60' : 'opacity-100'}`}
             >
               <div className="mb-3 flex items-center justify-between px-1">
                 <div>
@@ -531,6 +1312,47 @@ export const CrmModule: React.FC<CrmModuleProps> = ({
                           </span>
                           <span className="text-[11px] text-slate-500">{lead.source}</span>
                         </div>
+
+                        {(() => {
+                          const assigned = (lead.tags ?? [])
+                            .map((id) => tagMap.get(id))
+                            .filter((t): t is LeadTag => Boolean(t));
+                          if (assigned.length === 0) return null;
+                          const visible = assigned.slice(0, 3);
+                          const overflow = assigned.length - visible.length;
+                          return (
+                            <div className="mt-2.5 flex flex-wrap items-center gap-1">
+                              {visible.map((tag) => {
+                                const style = getTagStyle(tag.color);
+                                const isFiltered = selectedTagIds.includes(tag.id);
+                                return (
+                                  <button
+                                    key={tag.id}
+                                    type="button"
+                                    onClick={() => toggleTagFilter(tag.id)}
+                                    title={`Filter by ${tag.name}`}
+                                    className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-semibold transition-colors ${
+                                      isFiltered ? style.activeBadge : `${style.badge} hover:opacity-85`
+                                    }`}
+                                  >
+                                    {!isFiltered && (
+                                      <span
+                                        className={`h-1.5 w-1.5 shrink-0 rounded-full ${style.dot}`}
+                                        aria-hidden="true"
+                                      />
+                                    )}
+                                    <span className="truncate max-w-[110px]">{tag.name}</span>
+                                  </button>
+                                );
+                              })}
+                              {overflow > 0 && (
+                                <span className="text-[10px] font-medium text-slate-400">
+                                  +{overflow}
+                                </span>
+                              )}
+                            </div>
+                          );
+                        })()}
 
                         <div className="mt-3 flex items-center justify-between border-t border-slate-100 pt-2.5">
                           <button
@@ -655,6 +1477,58 @@ export const CrmModule: React.FC<CrmModuleProps> = ({
                 />
               </div>
 
+              {/* Tags & Badges Manager */}
+              <div>
+                <div className="mb-1.5 flex items-center justify-between">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600">
+                    <Tag className="h-3.5 w-3.5 text-slate-400" />
+                    Tags &amp; Badges
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowTagsModal(true)}
+                    className="text-[11px] font-semibold text-blue-700 hover:text-blue-900"
+                  >
+                    + Manage / New
+                  </button>
+                </div>
+                {leadTags.length === 0 ? (
+                  <p className="rounded-lg border border-dashed border-slate-200 px-3 py-2.5 text-[11px] text-slate-500">
+                    No tags created yet. Click <strong>Manage / New</strong> to add colored badges.
+                  </p>
+                ) : (
+                  <div className="flex flex-wrap gap-1.5">
+                    {leadTags.map((tag) => {
+                      const style = getTagStyle(tag.color);
+                      const assigned = Boolean(selectedLead.tags?.includes(tag.id));
+                      return (
+                        <button
+                          key={tag.id}
+                          type="button"
+                          aria-pressed={assigned}
+                          onClick={() => toggleLeadTag(selectedLead, tag.id)}
+                          className={`inline-flex items-center gap-1.5 rounded border px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                            assigned
+                              ? style.activeBadge
+                              : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:bg-slate-50'
+                          }`}
+                        >
+                          {assigned ? (
+                            <Check className="h-3 w-3 shrink-0" />
+                          ) : (
+                            <span
+                              className={`h-1.5 w-1.5 shrink-0 rounded-full ${style.dot}`}
+                              aria-hidden="true"
+                            />
+                          )}
+                          <span>{tag.name}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
               {/* AI Lead-Score Reasoning & Outreach Drafter */}
               <div className="rounded-xl border border-blue-200 bg-blue-50/45 p-4 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -701,6 +1575,27 @@ export const CrmModule: React.FC<CrmModuleProps> = ({
                   )}
                 </button>
 
+                <button
+                  type="button"
+                  onClick={() => {
+                    setProposalLeadId(selectedLead.id);
+                    setShowProposalModal(true);
+                  }}
+                  className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-blue-200 bg-white px-3 py-1.5 text-[11px] font-semibold text-blue-700 transition-colors hover:bg-blue-50"
+                >
+                  <Mail className="h-3.5 w-3.5" />
+                  Open Full Cold Proposal Email Generator
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setShowTemplateModal(true)}
+                  className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-[11px] font-semibold text-slate-700 transition-colors hover:bg-slate-50"
+                >
+                  <FileText className="h-3.5 w-3.5 text-slate-500" />
+                  Quick-Insert Email Template ({emailTemplates.length})
+                </button>
+
                 {aiError && (
                   <div className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 p-2.5 text-xs text-red-800">
                     <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-red-600" />
@@ -708,26 +1603,28 @@ export const CrmModule: React.FC<CrmModuleProps> = ({
                   </div>
                 )}
 
-                {selectedLead.aiReasoning && (
+                {(selectedLead.aiReasoning || selectedLead.aiOutreachMessage) && (
                   <div className="space-y-3 border-t border-blue-200/70 pt-3 text-xs">
-                    <div>
-                      <p className="font-semibold text-slate-800">Score Reasoning</p>
-                      <p className="mt-1 leading-relaxed text-slate-700">
-                        {selectedLead.aiReasoning}
-                      </p>
-                      {selectedLead.aiRecommendedStage &&
-                        selectedLead.aiRecommendedStage !== selectedLead.stage && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              onMoveLeadStage(selectedLead.id, selectedLead.aiRecommendedStage!)
-                            }
-                            className="mt-2 text-[11px] font-semibold text-blue-700 underline underline-offset-2 hover:text-blue-900"
-                          >
-                            Move stage to {selectedLead.aiRecommendedStage}
-                          </button>
-                        )}
-                    </div>
+                    {selectedLead.aiReasoning && (
+                      <div>
+                        <p className="font-semibold text-slate-800">Score Reasoning</p>
+                        <p className="mt-1 leading-relaxed text-slate-700">
+                          {selectedLead.aiReasoning}
+                        </p>
+                        {selectedLead.aiRecommendedStage &&
+                          selectedLead.aiRecommendedStage !== selectedLead.stage && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onMoveLeadStage(selectedLead.id, selectedLead.aiRecommendedStage!)
+                              }
+                              className="mt-2 text-[11px] font-semibold text-blue-700 underline underline-offset-2 hover:text-blue-900"
+                            >
+                              Move stage to {selectedLead.aiRecommendedStage}
+                            </button>
+                          )}
+                      </div>
+                    )}
 
                     {selectedLead.aiOutreachMessage && (
                       <div className="rounded-lg border border-slate-200 bg-white p-3">
@@ -772,9 +1669,53 @@ export const CrmModule: React.FC<CrmModuleProps> = ({
               </div>
 
               <div>
-                <label className="mb-1 block text-xs font-medium text-slate-600">
-                  Contact Notes & History
-                </label>
+                <div className="mb-1.5 flex items-center justify-between gap-2">
+                  <label className="text-xs font-medium text-slate-600">
+                    Contact Notes & History
+                  </label>
+                  <VoiceRecorderButton
+                    variant="inline"
+                    label="Record Note"
+                    contextHint={`CRM lead notes for ${selectedLead.name} at ${selectedLead.company}`}
+                    title="Record a voice note and transcribe it into this lead's notes"
+                    onError={(msg) => {
+                      setDrawerVoiceError(msg);
+                      if (msg) setDrawerVoiceNotice(null);
+                    }}
+                    onTranscript={(transcript) => {
+                      const existing = selectedLead.notes.trim();
+                      const nextNotes = existing ? `${existing}\n\n${transcript}` : transcript;
+                      onUpdateLead({
+                        ...selectedLead,
+                        notes: nextNotes,
+                        lastActivity: 'Just now',
+                      });
+                      setDrawerVoiceError(null);
+                      setDrawerVoiceNotice('Voice note transcribed and added.');
+                      onLogAiActivity?.(
+                        `Gemini AI transcribed CRM note for ${selectedLead.name}`,
+                        `Appended voice note to ${selectedLead.company} (${selectedLead.stage}).`
+                      );
+                      window.setTimeout(() => {
+                        setDrawerVoiceNotice((prev) =>
+                          prev === 'Voice note transcribed and added.' ? null : prev
+                        );
+                      }, 4000);
+                    }}
+                  />
+                </div>
+                {drawerVoiceError && (
+                  <div className="mb-2 flex items-start gap-1.5 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-[11px] text-red-700">
+                    <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-red-600" />
+                    <span>{drawerVoiceError}</span>
+                  </div>
+                )}
+                {drawerVoiceNotice && (
+                  <div className="mb-2 flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-[11px] font-medium text-emerald-700">
+                    <Check className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
+                    <span>{drawerVoiceNotice}</span>
+                  </div>
+                )}
                 <textarea
                   rows={4}
                   value={selectedLead.notes}
@@ -1016,7 +1957,35 @@ export const CrmModule: React.FC<CrmModuleProps> = ({
                 </select>
               </div>
               <div className="sm:col-span-2">
-                <label className="mb-1 block text-xs font-medium text-slate-700">Notes</label>
+                <div className="mb-1 flex items-center justify-between gap-2">
+                  <label className="text-xs font-medium text-slate-700">Notes</label>
+                  <VoiceRecorderButton
+                    variant="inline"
+                    label="Dictate"
+                    contextHint="new CRM lead discovery notes"
+                    title="Dictate lead notes using Gemini AI transcription"
+                    onError={(msg) => setAddModalVoiceError(msg)}
+                    onTranscript={(transcript) => {
+                      setFormState((prev) => ({
+                        ...prev,
+                        notes: prev.notes.trim()
+                          ? `${prev.notes.trim()}\n\n${transcript}`
+                          : transcript,
+                      }));
+                      setAddModalVoiceError(null);
+                      onLogAiActivity?.(
+                        'Gemini AI transcribed new lead note',
+                        'Dictated discovery context inside Add Lead modal.'
+                      );
+                    }}
+                  />
+                </div>
+                {addModalVoiceError && (
+                  <div className="mb-1.5 flex items-start gap-1.5 rounded-lg border border-red-200 bg-red-50 px-2.5 py-1.5 text-[11px] text-red-700">
+                    <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-red-600" />
+                    <span>{addModalVoiceError}</span>
+                  </div>
+                )}
                 <textarea
                   rows={2}
                   value={formState.notes}
@@ -1025,6 +1994,47 @@ export const CrmModule: React.FC<CrmModuleProps> = ({
                   placeholder="Context from discovery or inbound chat..."
                 />
               </div>
+              {leadTags.length > 0 && (
+                <div className="sm:col-span-2">
+                  <span className="mb-1.5 block text-xs font-medium text-slate-700">
+                    Tags (Optional)
+                  </span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {leadTags.map((tag) => {
+                      const style = getTagStyle(tag.color);
+                      const checked = formState.tags.includes(tag.id);
+                      return (
+                        <button
+                          key={tag.id}
+                          type="button"
+                          aria-pressed={checked}
+                          onClick={() =>
+                            setFormState((prev) => ({
+                              ...prev,
+                              tags: prev.tags.includes(tag.id)
+                                ? prev.tags.filter((id) => id !== tag.id)
+                                : [...prev.tags, tag.id],
+                            }))
+                          }
+                          className={`inline-flex items-center gap-1.5 rounded border px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                            checked ? style.activeBadge : `${style.badge} hover:opacity-85`
+                          }`}
+                        >
+                          {checked ? (
+                            <Check className="h-3 w-3 shrink-0" />
+                          ) : (
+                            <span
+                              className={`h-1.5 w-1.5 shrink-0 rounded-full ${style.dot}`}
+                              aria-hidden="true"
+                            />
+                          )}
+                          <span>{tag.name}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
             </div>
 
             <div className="mt-5 flex justify-end gap-2">
@@ -1044,6 +2054,289 @@ export const CrmModule: React.FC<CrmModuleProps> = ({
             </div>
           </form>
         </div>
+      )}
+      {/* Printable Client-Ready CRM Pipeline PDF Report Modal */}
+      {showPdfReportModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div
+            className="no-print fixed inset-0 bg-slate-950/50 backdrop-blur-[1px]"
+            onClick={() => setShowPdfReportModal(false)}
+            aria-hidden="true"
+          />
+          <div className="relative z-10 flex max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
+            {/* Modal Action Bar (hidden when printing) */}
+            <div className="no-print flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-slate-50 px-6 py-3.5">
+              <div>
+                <h2 className="font-display text-sm font-bold text-slate-900">
+                  Client Report Preview
+                </h2>
+                <p className="text-[11px] text-slate-500">
+                  Use Print / Save as PDF to export a clean client-facing report.
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => handleOpenCsvExportModal('csv')}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                >
+                  <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-600" />
+                  Customize CSV / Excel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => window.print()}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-blue-700"
+                >
+                  <Printer className="h-3.5 w-3.5" />
+                  Print / Save as PDF
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowPdfReportModal(false)}
+                  className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-200/70 hover:text-slate-700"
+                  aria-label="Close report preview"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+
+            {/* Printable Report Area */}
+            <div className="flex-1 overflow-y-auto bg-white">
+              <div id="crm-report-print-area" className="p-8 space-y-6 bg-white text-slate-900">
+                {/* Report Header */}
+                <div className="flex flex-col justify-between gap-4 border-b border-slate-200 pb-5 sm:flex-row sm:items-end">
+                  <div>
+                    <p className="text-xs font-semibold uppercase tracking-wider text-blue-600">
+                      {organizationName}
+                    </p>
+                    <h1 className="mt-1 font-display text-2xl font-bold text-slate-900">
+                      CRM Pipeline Report
+                    </h1>
+                    <p className="mt-1 text-xs text-slate-500">
+                      Filter scope: {scoreFilter === 'All' ? 'All lead scores' : `${scoreFilter} leads`}
+                      {searchQuery.trim() ? ` · Matching "${searchQuery.trim()}"` : ''}
+                    </p>
+                  </div>
+                  <div className="text-left sm:text-right">
+                    <p className="text-xs text-slate-500">Report Date</p>
+                    <p className="font-mono text-xs font-semibold text-slate-900">
+                      {reportSummary.generatedAt}
+                    </p>
+                  </div>
+                </div>
+
+                {/* Executive KPI Strip */}
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                  {[
+                    { label: 'Total Pipeline', value: formatCurrency(totalPipelineValue) },
+                    { label: 'Closed Won', value: formatCurrency(reportSummary.closedWonValue) },
+                    { label: 'Average Deal Size', value: formatCurrency(Math.round(reportSummary.avgDeal)) },
+                    { label: 'Total / Hot Deals', value: `${filteredLeads.length} / ${reportSummary.hotCount}` },
+                  ].map((kpi) => (
+                    <div key={kpi.label} className="rounded-lg border border-slate-200 bg-slate-50 p-3.5">
+                      <p className="text-[11px] font-medium text-slate-500">{kpi.label}</p>
+                      <p className="mt-1 font-mono text-lg font-bold text-slate-900 tabular-nums">
+                        {kpi.value}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+
+                {/* Stage Breakdown Table */}
+                <div>
+                  <h3 className="mb-2.5 font-display text-xs font-bold uppercase tracking-wider text-slate-600">
+                    Pipeline Stage Breakdown
+                  </h3>
+                  <div className="overflow-hidden rounded-lg border border-slate-200">
+                    <table className="w-full text-left text-xs">
+                      <thead className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600">
+                        <tr>
+                          <th className="px-4 py-2.5">Stage</th>
+                          <th className="px-4 py-2.5 text-right">Deals</th>
+                          <th className="px-4 py-2.5 text-right">Total Value</th>
+                          <th className="px-4 py-2.5 text-right">Share</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {reportSummary.byStage.map((row) => (
+                          <tr key={row.stage}>
+                            <td className="px-4 py-2.5 font-medium text-slate-900">{row.stage}</td>
+                            <td className="px-4 py-2.5 text-right font-mono tabular-nums text-slate-700">
+                              {row.count}
+                            </td>
+                            <td className="px-4 py-2.5 text-right font-mono font-semibold tabular-nums text-slate-900">
+                              {formatCurrency(row.value)}
+                            </td>
+                            <td className="px-4 py-2.5 text-right font-mono tabular-nums text-slate-600">
+                              {row.share}%
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+
+                {/* Full Filtered Deal Table */}
+                <div>
+                  <h3 className="mb-2.5 font-display text-xs font-bold uppercase tracking-wider text-slate-600">
+                    Deal Details ({filteredLeads.length})
+                  </h3>
+                  {filteredLeads.length === 0 ? (
+                    <p className="rounded-lg border border-dashed border-slate-200 px-4 py-6 text-center text-xs text-slate-500">
+                      No leads match the current filter.
+                    </p>
+                  ) : (
+                    <div className="overflow-hidden rounded-lg border border-slate-200">
+                      <table className="w-full text-left text-xs">
+                        <thead className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600">
+                          <tr>
+                            <th className="px-3 py-2.5">Contact</th>
+                            <th className="px-3 py-2.5">Company</th>
+                            <th className="px-3 py-2.5">Stage</th>
+                            <th className="px-3 py-2.5">Score</th>
+                            <th className="px-3 py-2.5">Source</th>
+                            <th className="px-3 py-2.5 text-right">Value</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {filteredLeads.map((lead) => (
+                            <tr key={lead.id}>
+                              <td className="px-3 py-2.5 font-medium text-slate-900">
+                                {lead.name}
+                                <span className="block text-[10px] font-normal text-slate-500">
+                                  {lead.email}
+                                </span>
+                              </td>
+                              <td className="px-3 py-2.5 text-slate-700">{lead.company}</td>
+                              <td className="px-3 py-2.5 text-slate-700">{lead.stage}</td>
+                              <td className="px-3 py-2.5 font-medium text-slate-700">{lead.score}</td>
+                              <td className="px-3 py-2.5 text-slate-500">{lead.source}</td>
+                              <td className="px-3 py-2.5 text-right font-mono font-semibold tabular-nums text-slate-900">
+                                {formatCurrency(lead.value)}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+
+                <p className="border-t border-slate-100 pt-4 text-[11px] text-slate-400">
+                  Prepared for client reporting by {organizationName} · Generated on {reportSummary.generatedAt}.
+                </p>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+      {showProposalModal && (
+        <CrmProposalModal
+          organizationName={organizationName}
+          leads={leads}
+          initialLeadId={proposalLeadId}
+          onClose={() => setShowProposalModal(false)}
+          onSaveDraftToLead={(lead, subject, body) => {
+            onUpdateLead({
+              ...lead,
+              aiOutreachSubject: subject,
+              aiOutreachMessage: body,
+              lastActivity: 'Proposal drafted with AI',
+            });
+            onLogAiActivity?.(
+              `Saved cold proposal draft for ${lead.name}`,
+              `${lead.company} · "${subject}"`
+            );
+          }}
+          onLogAiActivity={onLogAiActivity}
+        />
+      )}
+      {showScoringModal && onAddScoringRule && onToggleScoringRule && onDeleteScoringRule && onDispatchScoringWebhook && (
+        <CrmScoringRulesModal
+          leads={leads}
+          rules={scoringRules}
+          logs={scoringLogs}
+          onClose={() => setShowScoringModal(false)}
+          onAddRule={onAddScoringRule}
+          onToggleRule={onToggleScoringRule}
+          onDeleteRule={onDeleteScoringRule}
+          onDispatchWebhookEvent={onDispatchScoringWebhook}
+        />
+      )}
+      {showCsvExportModal && (
+        <CrmCsvExportModal
+          allLeads={leads}
+          boardFilteredLeads={filteredLeads}
+          leadTags={leadTags}
+          activeSearchQuery={searchQuery}
+          activeScoreFilter={scoreFilter}
+          activeOwnerFilter={ownerFilter}
+          activeTagFilterCount={selectedTagIds.length}
+          initialFormat={exportModalInitialFormat}
+          onClose={() => setShowCsvExportModal(false)}
+          onExportSuccess={(msg) => {
+            setCsvNotice(msg);
+            setTimeout(() => setCsvNotice(null), 3500);
+          }}
+        />
+      )}
+      {showTagsModal && onCreateTag && onUpdateTag && onDeleteTag && (
+        <CrmTagsModal
+          tags={leadTags}
+          leads={leads}
+          onClose={() => setShowTagsModal(false)}
+          onCreateTag={onCreateTag}
+          onUpdateTag={onUpdateTag}
+          onDeleteTag={onDeleteTag}
+        />
+      )}
+      {showTemplateModal && onSaveEmailTemplate && onDeleteEmailTemplate && (
+        <EmailTemplateManagerModal
+          templates={emailTemplates}
+          context={{
+            name: (selectedLead ?? leads[0])?.name,
+            company: (selectedLead ?? leads[0])?.company,
+            email: (selectedLead ?? leads[0])?.email,
+            phone: (selectedLead ?? leads[0])?.phone,
+            value: (selectedLead ?? leads[0])?.value,
+            stage: (selectedLead ?? leads[0])?.stage,
+            score: (selectedLead ?? leads[0])?.score,
+            owner: (selectedLead ?? leads[0])?.owner,
+            source: (selectedLead ?? leads[0])?.source,
+            senderOrg: organizationName,
+          }}
+          modeLabel={selectedLead ? `${selectedLead.name} Draft` : 'CRM Outreach'}
+          onInsert={({ subject, body, templateName }) => {
+            const target = selectedLead;
+            if (target) {
+              onUpdateLead({
+                ...target,
+                aiOutreachSubject: subject,
+                aiOutreachMessage: body,
+                lastActivity: 'Template drafted',
+              });
+              setCsvNotice(`Inserted template "${templateName}" for ${target.name}.`);
+              onLogAiActivity?.(
+                `Inserted email template for ${target.name}`,
+                `${target.company} · "${templateName}"`
+              );
+            } else {
+              navigator.clipboard?.writeText(`Subject: ${subject}\n\n${body}`).catch(() => {});
+              setCsvNotice(`Copied resolved template "${templateName}" to clipboard. Open a lead to insert directly.`);
+            }
+            setTimeout(() => setCsvNotice(null), 3500);
+          }}
+          onSaveTemplate={onSaveEmailTemplate}
+          onDeleteTemplate={onDeleteEmailTemplate}
+          onClose={() => setShowTemplateModal(false)}
+        />
       )}
     </div>
   );

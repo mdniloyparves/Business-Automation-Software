@@ -2,6 +2,7 @@ import React, { useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Bot,
+  FileText,
   Globe,
   Loader2,
   MessageCircle,
@@ -11,9 +12,13 @@ import {
   Sparkles,
   User,
 } from 'lucide-react';
+import { EmailTemplateManagerModal } from './EmailTemplateManagerModal';
+import { VoiceRecorderButton } from './VoiceRecorderButton';
 import type {
   ChannelType,
   ChatMessage,
+  CrmLead,
+  EmailTemplate,
   InboxConversation,
   LeadScore,
 } from '../types';
@@ -21,6 +26,10 @@ import type {
 interface InboxModuleProps {
   organizationName: string;
   conversations: InboxConversation[];
+  leads?: CrmLead[];
+  emailTemplates?: EmailTemplate[];
+  onSaveEmailTemplate?: (template: EmailTemplate) => void;
+  onDeleteEmailTemplate?: (templateId: string) => void;
   onUpdateConversation: (conv: InboxConversation) => void;
   onSyncLeadScore: (leadId: string | undefined, score: LeadScore, note?: string) => void;
   onLogAiActivity: (title: string, detail: string) => void;
@@ -59,6 +68,10 @@ function getScoreTextColor(score: LeadScore) {
 export const InboxModule: React.FC<InboxModuleProps> = ({
   organizationName,
   conversations,
+  leads = [],
+  emailTemplates = [],
+  onSaveEmailTemplate,
+  onDeleteEmailTemplate,
   onUpdateConversation,
   onSyncLeadScore,
   onLogAiActivity,
@@ -72,6 +85,7 @@ export const InboxModule: React.FC<InboxModuleProps> = ({
   const [tone, setTone] = useState('Warm & Professional');
   const [isGenerating, setIsGenerating] = useState(false);
   const [apiError, setApiError] = useState<string | null>(null);
+  const [showTemplateModal, setShowTemplateModal] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
   const filteredConversations = useMemo(() => {
@@ -94,6 +108,31 @@ export const InboxModule: React.FC<InboxModuleProps> = ({
       conversations[0] ??
       null,
     [conversations, filteredConversations, selectedId]
+  );
+
+  const linkedLead = useMemo(() => {
+    if (!activeConversation) return undefined;
+    if (activeConversation.linkedLeadId) {
+      return leads.find((l) => l.id === activeConversation.linkedLeadId);
+    }
+    const email = activeConversation.email.toLowerCase();
+    return leads.find((l) => l.email.toLowerCase() === email);
+  }, [activeConversation, leads]);
+
+  const templateContext = useMemo(
+    () => ({
+      name: activeConversation?.customerName ?? linkedLead?.name,
+      company: activeConversation?.company ?? linkedLead?.company,
+      email: activeConversation?.email ?? linkedLead?.email,
+      phone: linkedLead?.phone,
+      value: linkedLead?.value,
+      stage: linkedLead?.stage,
+      score: activeConversation?.leadScore ?? linkedLead?.score,
+      owner: linkedLead?.owner,
+      source: activeConversation?.channel ?? linkedLead?.source,
+      senderOrg: organizationName,
+    }),
+    [activeConversation, linkedLead, organizationName]
   );
 
   const scrollToBottom = () => {
@@ -357,19 +396,29 @@ export const InboxModule: React.FC<InboxModuleProps> = ({
                   </p>
                 </div>
 
-                <button
-                  type="button"
-                  disabled={isGenerating}
-                  onClick={handleManualAiDraft}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-700 transition-colors hover:bg-blue-100 disabled:opacity-60 whitespace-nowrap"
-                >
-                  {isGenerating ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <Sparkles className="h-3.5 w-3.5" />
-                  )}
-                  Generate AI Reply
-                </button>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setShowTemplateModal(true)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap"
+                  >
+                    <FileText className="h-3.5 w-3.5 text-slate-500" />
+                    Templates
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isGenerating}
+                    onClick={handleManualAiDraft}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-700 transition-colors hover:bg-blue-100 disabled:opacity-60 whitespace-nowrap"
+                  >
+                    {isGenerating ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Sparkles className="h-3.5 w-3.5" />
+                    )}
+                    Generate AI Reply
+                  </button>
+                </div>
               </div>
 
               {/* Message Stream */}
@@ -471,12 +520,21 @@ export const InboxModule: React.FC<InboxModuleProps> = ({
                     </button>
                   </div>
 
-                  {composerRole === 'customer' && (
+                  {composerRole === 'customer' ? (
                     <span className="text-[11px] text-slate-500">
                       {autoReplyEnabled
                         ? 'AI Agent will respond automatically'
                         : 'Auto-reply paused'}
                     </span>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setShowTemplateModal(true)}
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-blue-700 hover:text-blue-900"
+                    >
+                      <FileText className="h-3 w-3" />
+                      Insert Email Template ({emailTemplates.length})
+                    </button>
                   )}
                 </div>
 
@@ -509,15 +567,33 @@ export const InboxModule: React.FC<InboxModuleProps> = ({
                     onChange={(e) => setComposerText(e.target.value)}
                     placeholder={
                       composerRole === 'customer'
-                        ? 'Type a test customer message to trigger Gemini AI...'
-                        : 'Write a manual reply to the customer...'
+                        ? 'Type or dictate a test customer message...'
+                        : 'Write or dictate a reply to the customer...'
                     }
-                    className="flex-1 rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:bg-white focus:outline-none"
+                    className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:bg-white focus:outline-none"
+                  />
+                  <VoiceRecorderButton
+                    variant="compact"
+                    disabled={isGenerating}
+                    contextHint={
+                      composerRole === 'customer'
+                        ? `customer chat message from ${activeConversation.customerName} on ${activeConversation.channel}`
+                        : `agent reply to ${activeConversation.customerName} on ${activeConversation.channel}`
+                    }
+                    title="Record voice message and transcribe with Gemini AI"
+                    onError={(msg) => setApiError(msg)}
+                    onTranscript={(transcript) => {
+                      setComposerText((prev) => (prev.trim() ? `${prev.trim()} ${transcript}` : transcript));
+                      onLogAiActivity(
+                        'Gemini AI transcribed voice message',
+                        `Converted voice clip to text in ${activeConversation.channel} thread with ${activeConversation.customerName}.`
+                      );
+                    }}
                   />
                   <button
                     type="submit"
                     disabled={isGenerating || !composerText.trim()}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-blue-700 disabled:opacity-50"
+                    className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-blue-700 disabled:opacity-50"
                   >
                     <Send className="h-3.5 w-3.5" />
                     Send
@@ -584,6 +660,25 @@ export const InboxModule: React.FC<InboxModuleProps> = ({
           )}
         </div>
       </div>
+
+      {showTemplateModal && onSaveEmailTemplate && onDeleteEmailTemplate && (
+        <EmailTemplateManagerModal
+          templates={emailTemplates}
+          context={templateContext}
+          modeLabel="Inbox Reply"
+          onInsert={({ body, templateName }) => {
+            setComposerRole('agent');
+            setComposerText(body);
+            onLogAiActivity(
+              `Inserted template "${templateName}"`,
+              `Prepared reply for ${activeConversation?.customerName ?? 'contact'}.`
+            );
+          }}
+          onSaveTemplate={onSaveEmailTemplate}
+          onDeleteTemplate={onDeleteEmailTemplate}
+          onClose={() => setShowTemplateModal(false)}
+        />
+      )}
     </div>
   );
 };
