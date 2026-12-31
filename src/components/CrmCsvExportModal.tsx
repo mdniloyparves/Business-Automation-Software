@@ -12,11 +12,16 @@ import {
 } from 'lucide-react';
 import { formatCurrency } from '../data/demoData';
 import {
+  convertFromUsd,
+  getCurrencyConfig,
+  roundCurrencyInput,
+} from '../utils/currency';
+import {
   buildCsvBlob,
   buildXlsxBlob,
   downloadBlob,
 } from '../utils/crmExport';
-import type { CrmLead, LeadScore, LeadStage, LeadTag } from '../types';
+import type { CrmLead, CurrencyCode, LeadScore, LeadStage, LeadTag } from '../types';
 
 export type ExportFileFormat = 'csv' | 'xlsx';
 type DatePreset = 'all' | 'today' | '7d' | '30d' | '90d' | 'this_month' | 'custom';
@@ -123,23 +128,30 @@ function computePresetRange(preset: DatePreset): { from: string; to: string } {
   }
 }
 
-export function buildStageSummarySheet(leads: CrmLead[]) {
+export function buildStageSummarySheet(leads: CrmLead[], currency: CurrencyCode = 'USD') {
+  const currencyMeta = getCurrencyConfig(currency);
   const totalValue = leads.reduce((sum, l) => sum + l.value, 0);
   const rows: (string | number)[][] = STAGES.map((stage) => {
     const stageLeads = leads.filter((l) => l.stage === stage);
     const val = stageLeads.reduce((sum, l) => sum + l.value, 0);
     const share = totalValue > 0 ? Math.round((val / totalValue) * 1000) / 10 : 0;
-    return [stage, stageLeads.length, val, share];
+    return [stage, stageLeads.length, roundCurrencyInput(convertFromUsd(val, currency), 2), share];
   });
   return {
     name: 'Stage Summary',
-    headers: ['Stage', 'Lead Count', 'Total Value (USD)', 'Share (%)'],
+    headers: ['Stage', 'Lead Count', `Total Value (${currencyMeta.code})`, 'Share (%)'],
     rows,
-    summaryRow: ['TOTAL', leads.length, totalValue, totalValue > 0 ? 100 : 0],
+    summaryRow: [
+      'TOTAL',
+      leads.length,
+      roundCurrencyInput(convertFromUsd(totalValue, currency), 2),
+      totalValue > 0 ? 100 : 0,
+    ],
   };
 }
 
 interface CrmCsvExportModalProps {
+  currency?: CurrencyCode;
   allLeads: CrmLead[];
   boardFilteredLeads: CrmLead[];
   leadTags?: LeadTag[];
@@ -153,6 +165,7 @@ interface CrmCsvExportModalProps {
 }
 
 export const CrmCsvExportModal: React.FC<CrmCsvExportModalProps> = ({
+  currency = 'USD',
   allLeads,
   boardFilteredLeads,
   leadTags = [],
@@ -164,6 +177,7 @@ export const CrmCsvExportModal: React.FC<CrmCsvExportModalProps> = ({
   onClose,
   onExportSuccess,
 }) => {
+  const currencyMeta = getCurrencyConfig(currency);
   const hasBoardFilter =
     Boolean(activeSearchQuery.trim()) ||
     activeScoreFilter !== 'All' ||
@@ -184,6 +198,9 @@ export const CrmCsvExportModal: React.FC<CrmCsvExportModalProps> = ({
         .map((id) => tagNameMap.get(id))
         .filter((name): name is string => Boolean(name))
         .join(', ');
+    }
+    if (col.key === 'value') {
+      return roundCurrencyInput(convertFromUsd(lead.value, currency), 2);
     }
     return col.getValue(lead);
   };
@@ -291,14 +308,18 @@ export const CrmCsvExportModal: React.FC<CrmCsvExportModalProps> = ({
   const handleDownload = () => {
     if (!canExport) return;
 
-    const headers = activeColumnDefs.map((c) => c.label);
+    const headers = activeColumnDefs.map((c) =>
+      c.key === 'value' ? `Value (${currencyMeta.code})` : c.label
+    );
     const rows = matchingLeads.map((lead) =>
       activeColumnDefs.map((c) => getCellValue(c, lead))
     );
     const summaryRow = includeSummaryRow
       ? activeColumnDefs.map((col, idx) => {
           if (idx === 0) return `TOTAL (${matchingLeads.length} leads)`;
-          if (col.key === 'value') return matchingValue;
+          if (col.key === 'value') {
+            return roundCurrencyInput(convertFromUsd(matchingValue, currency), 2);
+          }
           return '';
         })
       : undefined;
@@ -312,7 +333,7 @@ export const CrmCsvExportModal: React.FC<CrmCsvExportModalProps> = ({
             rows,
             summaryRow,
           },
-          buildStageSummarySheet(matchingLeads),
+          buildStageSummarySheet(matchingLeads, currency),
         ],
         { includeHeader, sanitizeFormulas }
       );
@@ -647,7 +668,9 @@ export const CrmCsvExportModal: React.FC<CrmCsvExportModalProps> = ({
                             onChange={() => toggleColumn(col.key)}
                             className="h-3.5 w-3.5 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
                           />
-                          <span className="truncate">{col.label}</span>
+                          <span className="truncate">
+                            {col.key === 'value' ? `Value (${currencyMeta.code})` : col.label}
+                          </span>
                         </label>
                       );
                     })}
@@ -789,7 +812,7 @@ export const CrmCsvExportModal: React.FC<CrmCsvExportModalProps> = ({
                     <tr>
                       {activeColumnDefs.map((col) => (
                         <th key={col.key} className="whitespace-nowrap px-3 py-2 font-semibold">
-                          {col.label}
+                          {col.key === 'value' ? `Value (${currencyMeta.code})` : col.label}
                         </th>
                       ))}
                     </tr>
@@ -805,7 +828,9 @@ export const CrmCsvExportModal: React.FC<CrmCsvExportModalProps> = ({
                               className="max-w-[180px] truncate px-3 py-2 font-mono text-slate-700 tabular-nums"
                               title={String(raw)}
                             >
-                              {col.key === 'value' ? formatCurrency(Number(raw) || 0) : String(raw || '—')}
+                              {col.key === 'value'
+                                ? formatCurrency(lead.value, currency)
+                                : String(raw || '—')}
                             </td>
                           );
                         })}

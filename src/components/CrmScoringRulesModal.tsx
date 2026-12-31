@@ -15,8 +15,10 @@ import {
   Zap,
 } from 'lucide-react';
 import { formatCurrency } from '../data/demoData';
+import { convertToUsd, getCurrencyConfig, roundCurrencyInput } from '../utils/currency';
 import type {
   CrmLead,
+  CurrencyCode,
   LeadScore,
   LeadScoringRule,
   ScoringConditionOperator,
@@ -123,6 +125,7 @@ export function ruleMatchesPayload(
 }
 
 interface CrmScoringRulesModalProps {
+  currency?: CurrencyCode;
   leads: CrmLead[];
   rules: LeadScoringRule[];
   logs: ScoringEventLog[];
@@ -138,6 +141,7 @@ interface CrmScoringRulesModalProps {
 }
 
 export const CrmScoringRulesModal: React.FC<CrmScoringRulesModalProps> = ({
+  currency = 'USD',
   leads,
   rules,
   logs,
@@ -147,6 +151,7 @@ export const CrmScoringRulesModal: React.FC<CrmScoringRulesModalProps> = ({
   onDeleteRule,
   onDispatchWebhookEvent,
 }) => {
+  const currencyMeta = getCurrencyConfig(currency);
   const [activeTab, setActiveTab] = useState<'rules' | 'simulate' | 'logs'>('rules');
   const [showNewRuleForm, setShowNewRuleForm] = useState(false);
   const [copiedUrl, setCopiedUrl] = useState(false);
@@ -201,7 +206,7 @@ export const CrmScoringRulesModal: React.FC<CrmScoringRulesModalProps> = ({
       conditionOperator: ruleOperator,
       conditionValue: ruleCondValue.trim(),
       scoreAction: ruleAction,
-      valueDelta: Number(ruleValueDelta) || 0,
+      valueDelta: roundCurrencyInput(convertToUsd(Number(ruleValueDelta) || 0, currency), 2),
       matchesCount: 0,
       lastTriggered: 'Never',
     };
@@ -469,7 +474,7 @@ export const CrmScoringRulesModal: React.FC<CrmScoringRulesModalProps> = ({
                     </div>
                     <div>
                       <label className="mb-1 block text-[11px] font-semibold text-slate-700">
-                        Deal Value Adjustment (USD, use negative to deduct)
+                        Deal Value Adjustment ({currencyMeta.code}, use negative to deduct)
                       </label>
                       <input
                         type="number"
@@ -539,10 +544,10 @@ export const CrmScoringRulesModal: React.FC<CrmScoringRulesModalProps> = ({
                               }`}
                             >
                               {rule.valueDelta === 0
-                                ? '$0'
+                                ? formatCurrency(0, currency)
                                 : deltaPositive
-                                  ? `+${formatCurrency(rule.valueDelta)}`
-                                  : `-${formatCurrency(Math.abs(rule.valueDelta))}`}
+                                  ? `+${formatCurrency(rule.valueDelta, currency)}`
+                                  : `-${formatCurrency(Math.abs(rule.valueDelta), currency)}`}
                             </strong>
                           </p>
                           <p className="font-mono text-[11px] text-slate-400 tabular-nums">

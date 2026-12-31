@@ -36,9 +36,12 @@ import {
   X,
 } from 'lucide-react';
 import { computeInvoiceTotal, formatCurrency } from '../data/demoData';
+import { formatCompactCurrency } from '../utils/currency';
 import {
   TIMEFRAME_META,
+  buildLeadConversionSeries,
   buildOverviewTimeSeries,
+  buildRevenueTrendSeries,
   downloadExecutiveCsv,
   downloadExecutiveExcel,
   type ExecutiveBriefing,
@@ -50,6 +53,7 @@ import type {
   ActivityEvent,
   Appointment,
   CrmLead,
+  CurrencyCode,
   DashboardModule,
   Invoice,
   LeadStage,
@@ -59,6 +63,7 @@ import type {
 
 interface OverviewModuleProps {
   organizationName?: string;
+  currency?: CurrencyCode;
   demoMode: boolean;
   workflows: Workflow[];
   leads: CrmLead[];
@@ -118,6 +123,7 @@ function loadSavedQueueOrder(): QueueItemId[] {
 
 export const OverviewModule: React.FC<OverviewModuleProps> = ({
   organizationName = 'Business Automation Software',
+  currency = 'USD',
   demoMode,
   workflows,
   leads,
@@ -131,6 +137,10 @@ export const OverviewModule: React.FC<OverviewModuleProps> = ({
   const [timeframe, setTimeframe] = useState<OverviewTimeframe>('30d');
   const [showRunsSeries, setShowRunsSeries] = useState(true);
   const [showHoursSeries, setShowHoursSeries] = useState(true);
+  const [showCollectedSeries, setShowCollectedSeries] = useState(true);
+  const [showWorkflowRevSeries, setShowWorkflowRevSeries] = useState(true);
+  const [showPipelineTrendSeries, setShowPipelineTrendSeries] = useState(false);
+  const [conversionView, setConversionView] = useState<'trend' | 'sources'>('trend');
   const [breakdownView, setBreakdownView] = useState<'pipeline' | 'invoices'>('pipeline');
   const [activityFilter, setActivityFilter] = useState<'All' | ActivityEvent['module']>('All');
 
@@ -226,6 +236,51 @@ export const OverviewModule: React.FC<OverviewModuleProps> = ({
       ),
     [timeframe, demoMode, hasAnyData, totalRunsThisMonth, hoursSavedThisMonth]
   );
+
+  const revenueTrendData = useMemo(
+    () =>
+      buildRevenueTrendSeries(
+        timeframe,
+        demoMode || hasAnyData,
+        paidInvoiceRevenue,
+        workflowRevenue,
+        totalPipelineValue
+      ),
+    [timeframe, demoMode, hasAnyData, paidInvoiceRevenue, workflowRevenue, totalPipelineValue]
+  );
+
+  const leadConversionData = useMemo(
+    () => buildLeadConversionSeries(timeframe, leads),
+    [timeframe, leads]
+  );
+
+  const leadSourceData = useMemo(() => {
+    const map = new Map<string, { name: string; count: number; value: number }>();
+    leads.forEach((lead) => {
+      const existing = map.get(lead.source) ?? { name: lead.source, count: 0, value: 0 };
+      existing.count += 1;
+      existing.value += lead.value;
+      map.set(lead.source, existing);
+    });
+    return Array.from(map.values()).sort((a, b) => b.count - a.count || b.value - a.value);
+  }, [leads]);
+
+  const revenueTrendGrowthPct = useMemo(() => {
+    if (revenueTrendData.length < 2) return 0;
+    const first = revenueTrendData[0].collectedRevenue + revenueTrendData[0].workflowRevenue;
+    const last =
+      revenueTrendData[revenueTrendData.length - 1].collectedRevenue +
+      revenueTrendData[revenueTrendData.length - 1].workflowRevenue;
+    if (first <= 0) return 0;
+    return Math.round(((last - first) / first) * 100);
+  }, [revenueTrendData]);
+
+  const avgConversionRate = useMemo(() => {
+    if (leadConversionData.length === 0) return 0;
+    const totalCaptured = leadConversionData.reduce((acc, p) => acc + p.leadsCaptured, 0);
+    const totalConverted = leadConversionData.reduce((acc, p) => acc + p.convertedDeals, 0);
+    return totalCaptured > 0 ? Math.round((totalConverted / totalCaptured) * 100) : 0;
+  }, [leadConversionData]);
 
   const pipelineChartData = useMemo(
     () =>
@@ -731,7 +786,7 @@ export const OverviewModule: React.FC<OverviewModuleProps> = ({
               Est. {formatCurrency(totalHoursPeriod * 50)}
             </span>
             {' · '}
-            <span>at $50/hr ops rate</span>
+            <span>at {formatCurrency(50, currency)}/hr ops rate</span>
           </p>
         </div>
 
@@ -915,14 +970,14 @@ export const OverviewModule: React.FC<OverviewModuleProps> = ({
                   tickLine={false}
                 />
                 <YAxis
-                  tickFormatter={(v) => `$${Math.round(Number(v) / 1000)}k`}
+                  tickFormatter={(v) => formatCompactCurrency(Number(v), currency)}
                   tick={{ fill: '#64748b', fontSize: 11 }}
                   axisLine={false}
                   tickLine={false}
                 />
                 <Tooltip
                   formatter={(value, _name, item) => [
-                    `${formatCurrency(Number(value))} (${item.payload?.count ?? 0} ${
+                    `${formatCurrency(Number(value), currency)} (${item.payload?.count ?? 0} ${
                       breakdownView === 'pipeline' ? 'leads' : 'invoices'
                     })`,
                     breakdownView === 'pipeline' ? 'Stage Value' : 'Amount',
@@ -942,6 +997,285 @@ export const OverviewModule: React.FC<OverviewModuleProps> = ({
                   )}
                 </Bar>
               </BarChart>
+            </ResponsiveContainer>
+          </div>
+        </div>
+      </div>
+
+      {/* Revenue & Lead Conversion Trends Row */}
+      <div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
+        {/* Revenue Trend ComposedChart */}
+        <div className="rounded-xl border border-slate-200 bg-white p-6">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h2 className="font-display text-base font-semibold text-slate-900">
+                Revenue Trend
+              </h2>
+              <p className="mt-0.5 text-xs text-slate-500">
+                {formatCurrency(
+                  revenueTrendData.reduce(
+                    (acc, p) => acc + p.collectedRevenue + p.workflowRevenue,
+                    0
+                  )
+                )}{' '}
+                total impact ({TIMEFRAME_META[timeframe].label})
+                {revenueTrendGrowthPct !== 0 && (
+                  <span
+                    className={`ml-1.5 font-mono font-semibold ${
+                      revenueTrendGrowthPct > 0 ? 'text-emerald-700' : 'text-rose-700'
+                    }`}
+                  >
+                    {revenueTrendGrowthPct > 0 ? `+${revenueTrendGrowthPct}%` : `${revenueTrendGrowthPct}%`}
+                  </span>
+                )}
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                aria-pressed={showCollectedSeries}
+                onClick={() => setShowCollectedSeries((v) => !v)}
+                className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-[11px] font-semibold transition-colors ${
+                  showCollectedSeries
+                    ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                    : 'border-slate-200 bg-white text-slate-400'
+                }`}
+              >
+                <span className="h-2 w-2 rounded-full bg-emerald-600" />
+                Paid
+              </button>
+              <button
+                type="button"
+                aria-pressed={showWorkflowRevSeries}
+                onClick={() => setShowWorkflowRevSeries((v) => !v)}
+                className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-[11px] font-semibold transition-colors ${
+                  showWorkflowRevSeries
+                    ? 'border-blue-200 bg-blue-50 text-blue-700'
+                    : 'border-slate-200 bg-white text-slate-400'
+                }`}
+              >
+                <span className="h-2 w-2 rounded-full bg-blue-600" />
+                Automation
+              </button>
+              <button
+                type="button"
+                aria-pressed={showPipelineTrendSeries}
+                onClick={() => setShowPipelineTrendSeries((v) => !v)}
+                className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-[11px] font-semibold transition-colors ${
+                  showPipelineTrendSeries
+                    ? 'border-slate-300 bg-slate-100 text-slate-800'
+                    : 'border-slate-200 bg-white text-slate-400'
+                }`}
+              >
+                <span className="h-2 w-2 rounded-full bg-slate-500" />
+                Pipeline
+              </button>
+            </div>
+          </div>
+
+          <div className="mt-5 h-[265px] w-full">
+            <ResponsiveContainer width="100%" height="100%">
+              <ComposedChart data={revenueTrendData} margin={{ top: 8, right: 12, left: 0, bottom: 0 }}>
+                <defs>
+                  <linearGradient id="revenueCollectedGrad" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="5%" stopColor="#10b981" stopOpacity={0.22} />
+                    <stop offset="95%" stopColor="#10b981" stopOpacity={0.01} />
+                  </linearGradient>
+                </defs>
+                <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" vertical={false} />
+                <XAxis
+                  dataKey="label"
+                  tick={{ fill: '#64748b', fontSize: 12 }}
+                  axisLine={false}
+                  tickLine={false}
+                />
+                <YAxis
+                  tickFormatter={(v) => formatCompactCurrency(Number(v), currency)}
+                  tick={{ fill: '#64748b', fontSize: 11 }}
+                  axisLine={false}
+                  tickLine={false}
+                />
+                <Tooltip
+                  formatter={(value, name) => [formatCurrency(Number(value), currency), name]}
+                  contentStyle={{
+                    borderRadius: '10px',
+                    border: '1px solid #e2e8f0',
+                    boxShadow: '0 8px 24px -6px rgba(15,23,42,0.12)',
+                    fontSize: '12px',
+                  }}
+                />
+                {showCollectedSeries && (
+                  <Area
+                    type="monotone"
+                    dataKey="collectedRevenue"
+                    name="Paid Invoices"
+                    stroke="#10b981"
+                    strokeWidth={2.2}
+                    fill="url(#revenueCollectedGrad)"
+                  />
+                )}
+                {showWorkflowRevSeries && (
+                  <Line
+                    type="monotone"
+                    dataKey="workflowRevenue"
+                    name="Automation Impact"
+                    stroke="#2563eb"
+                    strokeWidth={2.2}
+                    dot={{ r: 3.5, fill: '#2563eb', strokeWidth: 0 }}
+                    activeDot={{ r: 5 }}
+                  />
+                )}
+                {showPipelineTrendSeries && (
+                  <Line
+                    type="monotone"
+                    dataKey="pipelineValue"
+                    name="Active Pipeline"
+                    stroke="#64748b"
+                    strokeWidth={2}
+                    strokeDasharray="5 4"
+                    dot={false}
+                  />
+                )}
+              </ComposedChart>
+            </ResponsiveContainer>
+          </div>
+        </div>
+
+        {/* Lead Conversion Trend & Source Breakdown */}
+        <div className="rounded-xl border border-slate-200 bg-white p-6">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h2 className="font-display text-base font-semibold text-slate-900">
+                {conversionView === 'trend' ? 'Lead Conversion Trend' : 'Leads by Source'}
+              </h2>
+              <p className="mt-0.5 text-xs text-slate-500">
+                {conversionView === 'trend'
+                  ? `Avg ${avgConversionRate}% conversion rate (${TIMEFRAME_META[timeframe].label})`
+                  : `${leads.length} leads across ${leadSourceData.length} acquisition channels`}
+              </p>
+            </div>
+
+            <div className="inline-flex rounded-lg bg-slate-100 p-0.5">
+              <button
+                type="button"
+                onClick={() => setConversionView('trend')}
+                className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                  conversionView === 'trend'
+                    ? 'bg-white text-slate-900 shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Conversion
+              </button>
+              <button
+                type="button"
+                onClick={() => setConversionView('sources')}
+                className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                  conversionView === 'sources'
+                    ? 'bg-white text-slate-900 shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Sources
+              </button>
+            </div>
+          </div>
+
+          <div className="mt-5 h-[265px] w-full">
+            <ResponsiveContainer width="100%" height="100%">
+              {conversionView === 'trend' ? (
+                <ComposedChart data={leadConversionData} margin={{ top: 8, right: 8, left: -12, bottom: 0 }}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" vertical={false} />
+                  <XAxis
+                    dataKey="label"
+                    tick={{ fill: '#64748b', fontSize: 12 }}
+                    axisLine={false}
+                    tickLine={false}
+                  />
+                  <YAxis
+                    yAxisId="left"
+                    tick={{ fill: '#64748b', fontSize: 11 }}
+                    axisLine={false}
+                    tickLine={false}
+                  />
+                  <YAxis
+                    yAxisId="right"
+                    orientation="right"
+                    domain={[0, 100]}
+                    tickFormatter={(v) => `${v}%`}
+                    tick={{ fill: '#d97706', fontSize: 11 }}
+                    axisLine={false}
+                    tickLine={false}
+                  />
+                  <Tooltip
+                    formatter={(value, name) =>
+                      name === 'Conversion Rate' ? [`${value}%`, name] : [value, name]
+                    }
+                    contentStyle={{
+                      borderRadius: '10px',
+                      border: '1px solid #e2e8f0',
+                      boxShadow: '0 8px 24px -6px rgba(15,23,42,0.12)',
+                      fontSize: '12px',
+                    }}
+                  />
+                  <Bar
+                    yAxisId="left"
+                    dataKey="leadsCaptured"
+                    name="Leads Captured"
+                    fill="#93c5fd"
+                    radius={[5, 5, 0, 0]}
+                    maxBarSize={28}
+                  />
+                  <Bar
+                    yAxisId="left"
+                    dataKey="convertedDeals"
+                    name="Qualified / Won"
+                    fill="#10b981"
+                    radius={[5, 5, 0, 0]}
+                    maxBarSize={28}
+                  />
+                  <Line
+                    yAxisId="right"
+                    type="monotone"
+                    dataKey="conversionRate"
+                    name="Conversion Rate"
+                    stroke="#f59e0b"
+                    strokeWidth={2.4}
+                    dot={{ r: 3.5, fill: '#f59e0b', strokeWidth: 0 }}
+                    activeDot={{ r: 5 }}
+                  />
+                </ComposedChart>
+              ) : (
+                <BarChart data={leadSourceData} margin={{ top: 8, right: 12, left: -12, bottom: 0 }}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" vertical={false} />
+                  <XAxis
+                    dataKey="name"
+                    tick={{ fill: '#64748b', fontSize: 11 }}
+                    axisLine={false}
+                    tickLine={false}
+                  />
+                  <YAxis
+                    allowDecimals={false}
+                    tick={{ fill: '#64748b', fontSize: 11 }}
+                    axisLine={false}
+                    tickLine={false}
+                  />
+                  <Tooltip
+                    formatter={(value, _name, item) => [
+                      `${value} leads (${formatCurrency(item.payload?.value ?? 0)})`,
+                      'Channel',
+                    ]}
+                    contentStyle={{
+                      borderRadius: '10px',
+                      border: '1px solid #e2e8f0',
+                      boxShadow: '0 8px 24px -6px rgba(15,23,42,0.12)',
+                      fontSize: '12px',
+                    }}
+                  />
+                  <Bar dataKey="count" name="Leads" fill="#2563eb" radius={[6, 6, 0, 0]} maxBarSize={56} />
+                </BarChart>
+              )}
             </ResponsiveContainer>
           </div>
         </div>

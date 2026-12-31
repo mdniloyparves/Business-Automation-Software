@@ -34,6 +34,12 @@ import {
   formatCurrency,
 } from './data/demoData';
 import {
+  CURRENCY_MAP,
+  DEFAULT_CURRENCY,
+  isSupportedCurrency,
+  setActiveCurrency,
+} from './utils/currency';
+import {
   applyScoreAction,
   ruleMatchesPayload,
 } from './components/CrmScoringRulesModal';
@@ -48,6 +54,7 @@ import type {
   AppointmentStatus,
   ChatWidgetConfig,
   CrmLead,
+  CurrencyCode,
   DashboardModule,
   EmailTemplate,
   FaqItem,
@@ -104,6 +111,7 @@ interface PersistedWorkspace {
   scoringLogs: ScoringEventLog[];
   leadTags?: LeadTag[];
   emailTemplates?: EmailTemplate[];
+  currency?: CurrencyCode;
 }
 
 function loadPersistedState(): PersistedWorkspace | null {
@@ -145,6 +153,7 @@ function loadPersistedState(): PersistedWorkspace | null {
       scoringLogs: Array.isArray(parsed.scoringLogs)
         ? parsed.scoringLogs
         : DEMO_SCORING_LOGS,
+      currency: isSupportedCurrency(parsed.currency) ? parsed.currency : DEFAULT_CURRENCY,
     };
   } catch {
     return null;
@@ -178,6 +187,12 @@ export default function App() {
     initialPersisted?.selectedPlanId ?? ORGANIZATIONS[0].planId
   );
   const [demoMode, setDemoMode] = useState<boolean>(initialPersisted?.demoMode ?? true);
+  const [currency, setCurrency] = useState<CurrencyCode>(
+    () => initialPersisted?.currency ?? DEFAULT_CURRENCY
+  );
+
+  // Sync global currency formatter synchronously before rendering children
+  setActiveCurrency(currency);
 
   const [workflows, setWorkflows] = useState<Workflow[]>(
     () => initialPersisted?.workflows ?? DEMO_WORKFLOWS
@@ -249,6 +264,7 @@ export default function App() {
         scoringLogs,
         leadTags,
         emailTemplates,
+        currency,
       };
       window.localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
     } catch {
@@ -274,6 +290,7 @@ export default function App() {
     scoringLogs,
     leadTags,
     emailTemplates,
+    currency,
   ]);
 
   // Global keyboard shortcut for Command Palette (Cmd+K / Ctrl+K)
@@ -401,6 +418,7 @@ export default function App() {
       exportedAt: new Date().toISOString(),
       organization: currentOrg.name,
       selectedPlanId,
+      currency,
       workflows,
       leads,
       conversations,
@@ -1127,6 +1145,7 @@ export default function App() {
           {activeModule === 'overview' && (
             <OverviewModule
               organizationName={currentOrg.name}
+              currency={currency}
               demoMode={demoMode}
               workflows={workflows}
               leads={leads}
@@ -1182,7 +1201,11 @@ export default function App() {
           {activeModule === 'crm' && (
             <CrmModule
               organizationName={currentOrg.name}
+              currency={currency}
               leads={leads}
+              conversations={conversations}
+              invoices={invoices}
+              appointments={appointments}
               leadTags={leadTags}
               emailTemplates={emailTemplates}
               onSaveEmailTemplate={(template) => {
@@ -1253,6 +1276,7 @@ export default function App() {
             <BillingBookingsModule
               organizationName={currentOrg.name}
               organizationEmail={currentOrg.ownerEmail}
+              currency={currency}
               invoices={invoices}
               appointments={appointments}
               onAddInvoice={handleAddInvoice}
@@ -1269,6 +1293,18 @@ export default function App() {
             <SettingsModule
               organization={currentOrg}
               selectedPlanId={selectedPlanId}
+              currency={currency}
+              onChangeCurrency={(nextCurrency) => {
+                setActiveCurrency(nextCurrency);
+                setCurrency(nextCurrency);
+                const meta = CURRENCY_MAP[nextCurrency];
+                appendActivity(
+                  'Settings',
+                  `Display currency set to ${meta.code}`,
+                  `All CRM deals and invoices now display in ${meta.name} (${meta.symbol}).`,
+                  'Updated'
+                );
+              }}
               usageCounts={{
                 contacts: leads.length,
                 runsThisMonth: totalRunsThisMonth,
@@ -1343,6 +1379,7 @@ export default function App() {
       <CommandPalette
         open={commandPaletteOpen}
         onClose={() => setCommandPaletteOpen(false)}
+        currency={currency}
         workflows={workflows}
         leads={leads}
         conversations={conversations}

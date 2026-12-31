@@ -38,7 +38,7 @@ export const BUILT_IN_PLACEHOLDERS: BuiltInPlaceholder[] = [
   { key: 'name', label: 'Full Name', token: '{{name}}', description: 'Full contact name' },
   { key: 'company', label: 'Company', token: '{{company}}', description: 'Company or organization' },
   { key: 'email', label: 'Email', token: '{{email}}', description: 'Contact email address' },
-  { key: 'deal_value', label: 'Deal Value', token: '{{deal_value}}', description: 'Formatted USD deal value' },
+  { key: 'deal_value', label: 'Deal Value', token: '{{deal_value}}', description: 'Formatted deal value in active currency' },
   { key: 'stage', label: 'Stage', token: '{{stage}}', description: 'Current pipeline stage' },
   { key: 'score', label: 'Score', token: '{{score}}', description: 'Hot / Warm / Cold temperature' },
   { key: 'owner', label: 'Owner', token: '{{owner}}', description: 'Assigned team owner' },
@@ -90,7 +90,7 @@ export function buildContextValues(ctx: LeadTemplateContext): Record<string, str
     deal_value:
       typeof ctx.value === 'number' && Number.isFinite(ctx.value) && ctx.value > 0
         ? formatCurrency(ctx.value)
-        : '$0',
+        : formatCurrency(0),
     stage: ctx.stage?.trim() || 'New Lead',
     score: ctx.score?.trim() || 'Warm',
     owner: ctx.owner?.trim() || 'Our Team',

@@ -1,15 +1,21 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { AnimatePresence, LayoutGroup, MotionConfig, motion } from 'framer-motion';
 import {
   AlertCircle,
   ArrowDown,
+  ArrowLeftRight,
   ArrowUp,
   BarChart3,
+  Cable,
   Calendar,
   CheckCircle2,
+  CornerDownRight,
   GitBranch,
+  GripVertical,
   Headphones,
   Layers,
   Loader2,
+  Minus,
   Play,
   Plus,
   ReceiptText,
@@ -18,6 +24,7 @@ import {
   ShoppingCart,
   SlidersHorizontal,
   Sparkles,
+  Spline,
   Trash2,
   TrendingUp,
   UserPlus,
@@ -27,11 +34,20 @@ import {
 import { WORKFLOW_TEMPLATES, formatCurrency } from '../data/demoData';
 import { WorkflowAnalyticsModal } from './WorkflowAnalyticsModal';
 import { WorkflowTemplateGalleryModal } from './WorkflowTemplateGalleryModal';
+import {
+  WIRE_COLOR_HEX,
+  WIRE_STYLE_META,
+  computeWirePath,
+  type WirePoint,
+} from '../utils/workflowWirePath';
 import type {
   Workflow,
+  WorkflowConnection,
   WorkflowNodeType,
   WorkflowStep,
   WorkflowTemplate,
+  WorkflowWireColor,
+  WorkflowWireStyle,
 } from '../types';
 
 interface WorkflowBuilderModuleProps {
@@ -51,6 +67,69 @@ interface SelectedStepRef {
   parentConditionId?: string;
   branch?: 'yesBranch' | 'noBranch';
 }
+
+type NodeDragPayload =
+  | { kind: 'main'; stepId: string; fromIndex: number }
+  | {
+      kind: 'branch';
+      stepId: string;
+      parentConditionId: string;
+      fromBranch: 'yesBranch' | 'noBranch';
+      fromIndex: number;
+    };
+
+type DropSlotTarget =
+  | { kind: 'main'; toIndex: number }
+  | {
+      kind: 'branch';
+      parentConditionId: string;
+      toBranch: 'yesBranch' | 'noBranch';
+      toIndex: number;
+    };
+
+interface DrawingWireState {
+  sourceId: string;
+  sourcePort: 'main' | 'yes' | 'no';
+  startPoint: WirePoint;
+  currentPoint: WirePoint;
+  mode: 'drag' | 'click';
+}
+
+interface PortMap {
+  portIn: Record<string, WirePoint>;
+  portOut: Record<string, WirePoint>;
+  branchTop: Record<string, WirePoint>;
+  afterBlock: Record<string, WirePoint>;
+  width: number;
+  height: number;
+}
+
+const EMPTY_PORT_MAP: PortMap = {
+  portIn: {},
+  portOut: {},
+  branchTop: {},
+  afterBlock: {},
+  width: 0,
+  height: 0,
+};
+
+const WIRE_COLOR_OPTIONS: WorkflowWireColor[] = ['blue', 'emerald', 'amber', 'slate', 'rose'];
+
+const WIRE_STYLE_OPTIONS: WorkflowWireStyle[] = ['bezier', 'orthogonal', 'straight'];
+
+const NODE_SPRING = {
+  type: 'spring' as const,
+  stiffness: 460,
+  damping: 32,
+  mass: 0.82,
+};
+
+const DROP_SLOT_SPRING = {
+  type: 'spring' as const,
+  stiffness: 520,
+  damping: 34,
+  mass: 0.62,
+};
 
 const NODE_STYLE: Record<WorkflowNodeType, { label: string; badge: string; border: string; iconBg: string }> = {
   trigger: {
@@ -200,10 +279,34 @@ export const WorkflowBuilderModule: React.FC<WorkflowBuilderModuleProps> = ({
 }) => {
   const [selectedId, setSelectedId] = useState<string>(workflows[0]?.id ?? '');
   const [selectedRef, setSelectedRef] = useState<SelectedStepRef | null>(null);
+  const [selectedWireId, setSelectedWireId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [testFeedback, setTestFeedback] = useState<string | null>(null);
   const [showTemplates, setShowTemplates] = useState(false);
   const [analyticsWorkflowId, setAnalyticsWorkflowId] = useState<string | null>(null);
+
+  // Drag-and-drop node reordering state
+  const [dragPayload, setDragPayload] = useState<NodeDragPayload | null>(null);
+  const [dropTarget, setDropTarget] = useState<DropSlotTarget | null>(null);
+  const [recentlyMovedNodeId, setRecentlyMovedNodeId] = useState<string | null>(null);
+  const snapTimerRef = useRef<number | null>(null);
+  const springSyncRafRef = useRef<number | null>(null);
+
+  // Custom connection wire state
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const [portMap, setPortMap] = useState<PortMap>(EMPTY_PORT_MAP);
+  const [drawingWire, setDrawingWire] = useState<DrawingWireState | null>(null);
+  const [hoveredInputNodeId, setHoveredInputNodeId] = useState<string | null>(null);
+  const [connectModeArmed, setConnectModeArmed] = useState(false);
+  const [wireDragState, setWireDragState] = useState<{
+    wireId: string;
+    anchorX: number;
+    startOffset: number;
+    baseStartX: number;
+  } | null>(null);
+  const [canvasNotice, setCanvasNotice] = useState<string | null>(null);
+  const noticeTimerRef = useRef<number | null>(null);
+  const suppressPortClickRef = useRef(false);
 
   // AI Workflow Builder Modal state
   const [showAiModal, setShowAiModal] = useState(initialOpenAiModal);
@@ -222,19 +325,32 @@ export const WorkflowBuilderModule: React.FC<WorkflowBuilderModuleProps> = ({
   const [activeConnectorIndex, setActiveConnectorIndex] = useState<number | null>(null);
   const [activeForkConditionId, setActiveForkConditionId] = useState<string | null>(null);
   const [execProgressLabel, setExecProgressLabel] = useState<string | null>(null);
-  const execTimersRef = React.useRef<number[]>([]);
+  const execTimersRef = useRef<number[]>([]);
 
-  const clearExecTimers = React.useCallback(() => {
+  const showNotice = useCallback((message: string) => {
+    if (noticeTimerRef.current) window.clearTimeout(noticeTimerRef.current);
+    setCanvasNotice(message);
+    noticeTimerRef.current = window.setTimeout(() => {
+      setCanvasNotice(null);
+    }, 2800);
+  }, []);
+
+  const clearExecTimers = useCallback(() => {
     execTimersRef.current.forEach((id) => window.clearTimeout(id));
     execTimersRef.current = [];
   }, []);
 
-  React.useEffect(() => {
-    return () => clearExecTimers();
+  useEffect(() => {
+    return () => {
+      clearExecTimers();
+      if (noticeTimerRef.current) window.clearTimeout(noticeTimerRef.current);
+      if (snapTimerRef.current) window.clearTimeout(snapTimerRef.current);
+      if (springSyncRafRef.current) window.cancelAnimationFrame(springSyncRafRef.current);
+    };
   }, [clearExecTimers]);
 
-  // Reset running visual state when switching workflows
-  React.useEffect(() => {
+  // Reset running visual & selection state when switching workflows
+  useEffect(() => {
     clearExecTimers();
     setIsTestRunning(false);
     setActiveExecNodeId(null);
@@ -242,9 +358,14 @@ export const WorkflowBuilderModule: React.FC<WorkflowBuilderModuleProps> = ({
     setActiveConnectorIndex(null);
     setActiveForkConditionId(null);
     setExecProgressLabel(null);
+    setSelectedWireId(null);
+    setDrawingWire(null);
+    setConnectModeArmed(false);
+    setDragPayload(null);
+    setDropTarget(null);
   }, [selectedId, clearExecTimers]);
 
-  React.useEffect(() => {
+  useEffect(() => {
     if (initialOpenAiModal) {
       setShowAiModal(true);
       onResetAiModal?.();
@@ -254,6 +375,12 @@ export const WorkflowBuilderModule: React.FC<WorkflowBuilderModuleProps> = ({
   const activeWorkflow = useMemo(
     () => workflows.find((w) => w.id === selectedId) ?? workflows[0] ?? null,
     [workflows, selectedId]
+  );
+
+  const activeWireStyle: WorkflowWireStyle = activeWorkflow?.wireStyle ?? 'bezier';
+  const customConnections = useMemo(
+    () => activeWorkflow?.customConnections ?? [],
+    [activeWorkflow?.customConnections]
   );
 
   const analyticsWorkflow = useMemo(
@@ -272,6 +399,21 @@ export const WorkflowBuilderModule: React.FC<WorkflowBuilderModuleProps> = ({
     );
   }, [workflows, searchQuery]);
 
+  const nodeLookup = useMemo(() => {
+    const map: Record<string, { title: string; type: WorkflowNodeType; branchLabel?: string }> = {};
+    if (!activeWorkflow) return map;
+    for (const s of activeWorkflow.steps) {
+      map[s.id] = { title: s.title, type: s.type };
+      for (const ys of s.yesBranch ?? []) {
+        map[ys.id] = { title: ys.title, type: ys.type, branchLabel: 'Yes Path' };
+      }
+      for (const ns of s.noBranch ?? []) {
+        map[ns.id] = { title: ns.title, type: ns.type, branchLabel: 'No Path' };
+      }
+    }
+    return map;
+  }, [activeWorkflow]);
+
   const activeStep = useMemo(() => {
     if (!activeWorkflow || !selectedRef) return null;
     if (selectedRef.parentConditionId && selectedRef.branch) {
@@ -281,6 +423,145 @@ export const WorkflowBuilderModule: React.FC<WorkflowBuilderModuleProps> = ({
     }
     return activeWorkflow.steps.find((s) => s.id === selectedRef.stepId) ?? null;
   }, [activeWorkflow, selectedRef]);
+
+  const selectedWire = useMemo(
+    () => (selectedWireId ? customConnections.find((c) => c.id === selectedWireId) ?? null : null),
+    [customConnections, selectedWireId]
+  );
+
+  const measurePorts = useCallback(() => {
+    const stage = stageRef.current;
+    if (!stage) return;
+    const stageRect = stage.getBoundingClientRect();
+    const portIn: Record<string, WirePoint> = {};
+    const portOut: Record<string, WirePoint> = {};
+    const branchTop: Record<string, WirePoint> = {};
+    const afterBlock: Record<string, WirePoint> = {};
+
+    stage.querySelectorAll<HTMLElement>('[data-port-in]').forEach((el) => {
+      const id = el.dataset.portIn;
+      if (!id) return;
+      const r = el.getBoundingClientRect();
+      portIn[id] = {
+        x: r.left - stageRect.left + r.width / 2,
+        y: r.top - stageRect.top + r.height / 2,
+      };
+    });
+
+    stage.querySelectorAll<HTMLElement>('[data-port-out]').forEach((el) => {
+      const key = el.dataset.portOut;
+      if (!key) return;
+      const r = el.getBoundingClientRect();
+      portOut[key] = {
+        x: r.left - stageRect.left + r.width / 2,
+        y: r.top - stageRect.top + r.height / 2,
+      };
+    });
+
+    stage.querySelectorAll<HTMLElement>('[data-branch-box]').forEach((el) => {
+      const key = el.dataset.branchBox;
+      if (!key) return;
+      const r = el.getBoundingClientRect();
+      branchTop[key] = {
+        x: r.left - stageRect.left + r.width / 2,
+        y: r.top - stageRect.top,
+      };
+    });
+
+    stage.querySelectorAll<HTMLElement>('[data-after-block]').forEach((el) => {
+      const key = el.dataset.afterBlock;
+      if (!key) return;
+      const r = el.getBoundingClientRect();
+      afterBlock[key] = {
+        x: r.left - stageRect.left + r.width / 2,
+        y: r.top - stageRect.top + r.height / 2,
+      };
+    });
+
+    setPortMap({
+      portIn,
+      portOut,
+      branchTop,
+      afterBlock,
+      width: stage.scrollWidth,
+      height: stage.scrollHeight,
+    });
+  }, []);
+
+  /**
+   * Re-measures SVG port anchors continuously while Framer Motion spring layout
+   * animations are running so wires track moving nodes smoothly in real time.
+   */
+  const syncPortsDuringSpring = useCallback(
+    (durationMs = 460) => {
+      if (springSyncRafRef.current) window.cancelAnimationFrame(springSyncRafRef.current);
+      const start = performance.now();
+      const tick = (now: number) => {
+        measurePorts();
+        if (now - start < durationMs) {
+          springSyncRafRef.current = window.requestAnimationFrame(tick);
+        } else {
+          springSyncRafRef.current = null;
+        }
+      };
+      springSyncRafRef.current = window.requestAnimationFrame(tick);
+    },
+    [measurePorts]
+  );
+
+  const triggerSnapFeedback = useCallback(
+    (nodeId: string) => {
+      if (snapTimerRef.current) window.clearTimeout(snapTimerRef.current);
+      setRecentlyMovedNodeId(nodeId);
+      syncPortsDuringSpring(480);
+      snapTimerRef.current = window.setTimeout(() => {
+        setRecentlyMovedNodeId((curr) => (curr === nodeId ? null : curr));
+      }, 720);
+    },
+    [syncPortsDuringSpring]
+  );
+
+  useLayoutEffect(() => {
+    measurePorts();
+    const raf = window.requestAnimationFrame(measurePorts);
+    return () => window.cancelAnimationFrame(raf);
+  }, [
+    measurePorts,
+    activeWorkflow?.id,
+    activeWorkflow?.steps,
+    activeWireStyle,
+    customConnections,
+    dragPayload,
+    isTestRunning,
+  ]);
+
+  useEffect(() => {
+    const stage = stageRef.current;
+    if (!stage || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => {
+      measurePorts();
+    });
+    ro.observe(stage);
+    window.addEventListener('resize', measurePorts);
+    return () => {
+      ro.disconnect();
+      window.removeEventListener('resize', measurePorts);
+    };
+  }, [measurePorts, activeWorkflow?.id]);
+
+  // Escape key cancels wire drawing / connect mode
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (drawingWire) setDrawingWire(null);
+        if (connectModeArmed) setConnectModeArmed(false);
+        if (wireDragState) setWireDragState(null);
+        setHoveredInputNodeId(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [drawingWire, connectModeArmed, wireDragState]);
 
   const handleUseTemplate = (tpl: WorkflowTemplate, activateOnImport = true) => {
     const newId = `wf-${Date.now()}`;
@@ -552,14 +833,442 @@ export const WorkflowBuilderModule: React.FC<WorkflowBuilderModuleProps> = ({
     const [item] = copy.splice(index, 1);
     copy.splice(target, 0, item);
     onUpdateWorkflow({ ...activeWorkflow, steps: copy });
+    triggerSnapFeedback(item.id);
+  };
+
+  // Drag-and-drop node reordering handlers
+  const clearDragState = useCallback(() => {
+    setDragPayload(null);
+    setDropTarget(null);
+  }, []);
+
+  const handleMainDragStart = (e: React.DragEvent, stepId: string, fromIndex: number) => {
+    if (isTestRunning || drawingWire || wireDragState || connectModeArmed) {
+      e.preventDefault();
+      return;
+    }
+    const payload: NodeDragPayload = { kind: 'main', stepId, fromIndex };
+    setDragPayload(payload);
+    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.setData('text/plain', stepId);
+  };
+
+  const handleBranchDragStart = (
+    e: React.DragEvent,
+    stepId: string,
+    parentConditionId: string,
+    fromBranch: 'yesBranch' | 'noBranch',
+    fromIndex: number
+  ) => {
+    e.stopPropagation();
+    if (isTestRunning || drawingWire || wireDragState || connectModeArmed) {
+      e.preventDefault();
+      return;
+    }
+    const payload: NodeDragPayload = {
+      kind: 'branch',
+      stepId,
+      parentConditionId,
+      fromBranch,
+      fromIndex,
+    };
+    setDragPayload(payload);
+    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.setData('text/plain', stepId);
+  };
+
+  const handleDropOnMainSlot = (e: React.DragEvent, toIndex: number) => {
+    e.preventDefault();
+    if (!activeWorkflow || !dragPayload || dragPayload.kind !== 'main') {
+      clearDragState();
+      return;
+    }
+    const { fromIndex } = dragPayload;
+    // Dropping in the same slot does nothing
+    if (toIndex === fromIndex || toIndex === fromIndex + 1) {
+      clearDragState();
+      return;
+    }
+    const copy = [...activeWorkflow.steps];
+    const [moved] = copy.splice(fromIndex, 1);
+    const adjustedIndex = fromIndex < toIndex ? toIndex - 1 : toIndex;
+    copy.splice(adjustedIndex, 0, moved);
+    onUpdateWorkflow({ ...activeWorkflow, steps: copy });
+    setSelectedRef({ stepId: moved.id });
+    setSelectedWireId(null);
+    triggerSnapFeedback(moved.id);
+    showNotice(`Moved "${moved.title}" to position ${adjustedIndex + 1}.`);
+    clearDragState();
+  };
+
+  const handleDropOnBranchSlot = (
+    e: React.DragEvent,
+    targetConditionId: string,
+    targetBranch: 'yesBranch' | 'noBranch',
+    toIndex: number
+  ) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!activeWorkflow || !dragPayload || dragPayload.kind !== 'branch') {
+      clearDragState();
+      return;
+    }
+    const { stepId, parentConditionId, fromBranch, fromIndex } = dragPayload;
+    if (
+      parentConditionId === targetConditionId &&
+      fromBranch === targetBranch &&
+      (toIndex === fromIndex || toIndex === fromIndex + 1)
+    ) {
+      clearDragState();
+      return;
+    }
+
+    const sourceCond = activeWorkflow.steps.find((s) => s.id === parentConditionId);
+    const movedStep = (sourceCond?.[fromBranch] ?? []).find((bs) => bs.id === stepId);
+    if (!movedStep) {
+      clearDragState();
+      return;
+    }
+
+    const isSameBranch = parentConditionId === targetConditionId && fromBranch === targetBranch;
+    const adjustedIndex = isSameBranch && fromIndex < toIndex ? toIndex - 1 : toIndex;
+
+    const updatedSteps = activeWorkflow.steps.map((s) => {
+      if (s.id !== parentConditionId && s.id !== targetConditionId) return s;
+
+      if (isSameBranch && s.id === parentConditionId) {
+        const list = [...(s[fromBranch] ?? [])];
+        const [item] = list.splice(fromIndex, 1);
+        list.splice(adjustedIndex, 0, item);
+        return { ...s, [fromBranch]: list };
+      }
+
+      if (s.id === parentConditionId && s.id === targetConditionId) {
+        const sourceList = (s[fromBranch] ?? []).filter((bs) => bs.id !== stepId);
+        const targetList = [...(s[targetBranch] ?? [])];
+        targetList.splice(adjustedIndex, 0, {
+          ...movedStep,
+          category:
+            movedStep.category === 'Yes Action' || movedStep.category === 'No Action'
+              ? targetBranch === 'yesBranch'
+                ? 'Yes Action'
+                : 'No Action'
+              : movedStep.category,
+        });
+        return {
+          ...s,
+          [fromBranch]: sourceList,
+          [targetBranch]: targetList,
+        };
+      }
+
+      if (s.id === parentConditionId) {
+        return {
+          ...s,
+          [fromBranch]: (s[fromBranch] ?? []).filter((bs) => bs.id !== stepId),
+        };
+      }
+
+      const targetList = [...(s[targetBranch] ?? [])];
+      targetList.splice(adjustedIndex, 0, movedStep);
+      return { ...s, [targetBranch]: targetList };
+    });
+
+    onUpdateWorkflow({ ...activeWorkflow, steps: updatedSteps });
+    setSelectedRef({
+      stepId: movedStep.id,
+      parentConditionId: targetConditionId,
+      branch: targetBranch,
+    });
+    setSelectedWireId(null);
+    triggerSnapFeedback(movedStep.id);
+    showNotice(
+      isSameBranch
+        ? `Reordered "${movedStep.title}" in ${targetBranch === 'yesBranch' ? 'Yes Path' : 'No Path'}.`
+        : `Moved "${movedStep.title}" to ${targetBranch === 'yesBranch' ? 'Yes Path' : 'No Path'}.`
+    );
+    clearDragState();
+  };
+
+  // Custom wire path & connection handlers
+  const handleSetWireStyle = (wireStyle: WorkflowWireStyle) => {
+    if (!activeWorkflow) return;
+    onUpdateWorkflow({ ...activeWorkflow, wireStyle });
+    showNotice(`Switched wire paths to ${WIRE_STYLE_META[wireStyle].label}.`);
+  };
+
+  const getStageRelativePoint = useCallback((clientX: number, clientY: number): WirePoint => {
+    const stage = stageRef.current;
+    if (!stage) return { x: 0, y: 0 };
+    const rect = stage.getBoundingClientRect();
+    return {
+      x: clientX - rect.left,
+      y: clientY - rect.top,
+    };
+  }, []);
+
+  const handleCompleteWire = useCallback(
+    (sourceId: string, sourcePort: 'main' | 'yes' | 'no', targetId: string) => {
+      if (!activeWorkflow) return;
+      if (sourceId === targetId) {
+        showNotice('Choose a different target node to connect.');
+        return;
+      }
+      const existing = activeWorkflow.customConnections ?? [];
+      if (existing.some((c) => c.sourceId === sourceId && c.targetId === targetId)) {
+        const dup = existing.find((c) => c.sourceId === sourceId && c.targetId === targetId);
+        if (dup) {
+          setSelectedWireId(dup.id);
+          setSelectedRef(null);
+        }
+        showNotice('Connection already exists — opened in inspector.');
+        return;
+      }
+
+      const startPt =
+        portMap.portOut[`${sourceId}:${sourcePort}`] ?? portMap.portOut[`${sourceId}:main`];
+      const endPt = portMap.portIn[targetId];
+      const sameColumn = startPt && endPt ? Math.abs(startPt.x - endPt.x) < 40 : true;
+      const isUpward = startPt && endPt ? endPt.y < startPt.y - 10 : false;
+      const defaultOffset = isUpward
+        ? 195
+        : sameColumn && Math.abs((endPt?.y ?? 0) - (startPt?.y ?? 0)) > 170
+          ? 165
+          : 0;
+
+      const defaultColor: WorkflowWireColor =
+        sourcePort === 'yes' ? 'emerald' : sourcePort === 'no' ? 'slate' : 'blue';
+
+      const newWire: WorkflowConnection = {
+        id: `wire-${Date.now()}`,
+        sourceId,
+        targetId,
+        sourcePort,
+        style: activeWorkflow.wireStyle ?? 'bezier',
+        bendOffset: defaultOffset,
+        color: defaultColor,
+        dashed: isUpward,
+        label: isUpward ? 'Retry loop' : sourcePort === 'yes' ? 'Yes route' : sourcePort === 'no' ? 'Fallback' : '',
+      };
+
+      onUpdateWorkflow({
+        ...activeWorkflow,
+        customConnections: [...existing, newWire],
+      });
+      setSelectedWireId(newWire.id);
+      setSelectedRef(null);
+      setConnectModeArmed(false);
+      setDrawingWire(null);
+      setHoveredInputNodeId(null);
+      showNotice(
+        `Connected "${nodeLookup[sourceId]?.title ?? 'Step'}" → "${nodeLookup[targetId]?.title ?? 'Step'}".`
+      );
+    },
+    [activeWorkflow, nodeLookup, onUpdateWorkflow, portMap.portIn, portMap.portOut, showNotice]
+  );
+
+  const handleStartWirePointerDown = (
+    e: React.PointerEvent,
+    sourceId: string,
+    sourcePort: 'main' | 'yes' | 'no'
+  ) => {
+    e.stopPropagation();
+    e.preventDefault();
+    if (isTestRunning) return;
+    if (drawingWire?.mode === 'click' && drawingWire.sourceId === sourceId) {
+      suppressPortClickRef.current = true;
+      setDrawingWire(null);
+      setHoveredInputNodeId(null);
+      return;
+    }
+    suppressPortClickRef.current = true;
+    const outKey = `${sourceId}:${sourcePort}`;
+    const startPt =
+      portMap.portOut[outKey] ?? portMap.portOut[`${sourceId}:main`] ?? getStageRelativePoint(e.clientX, e.clientY);
+    setSelectedWireId(null);
+    setDrawingWire({
+      sourceId,
+      sourcePort,
+      startPoint: startPt,
+      currentPoint: getStageRelativePoint(e.clientX, e.clientY),
+      mode: 'drag',
+    });
+  };
+
+  const handleStartWireClick = (
+    e: React.MouseEvent,
+    sourceId: string,
+    sourcePort: 'main' | 'yes' | 'no'
+  ) => {
+    e.stopPropagation();
+    if (suppressPortClickRef.current) {
+      suppressPortClickRef.current = false;
+      return;
+    }
+    if (isTestRunning) return;
+    if (drawingWire && drawingWire.sourceId === sourceId) {
+      setDrawingWire(null);
+      setHoveredInputNodeId(null);
+      return;
+    }
+    const outKey = `${sourceId}:${sourcePort}`;
+    const startPt = portMap.portOut[outKey] ?? portMap.portOut[`${sourceId}:main`];
+    if (!startPt) return;
+    setSelectedWireId(null);
+    setDrawingWire({
+      sourceId,
+      sourcePort,
+      startPoint: startPt,
+      currentPoint: startPt,
+      mode: 'click',
+    });
+    showNotice('Click any highlighted top input port to finish the wire.');
+  };
+
+  // Global pointer tracking for live wire drawing & wire bend dragging
+  useEffect(() => {
+    if (!drawingWire && !wireDragState) return;
+
+    const onPointerMove = (e: PointerEvent) => {
+      if (drawingWire) {
+        const pt = getStageRelativePoint(e.clientX, e.clientY);
+        setDrawingWire((prev) => (prev ? { ...prev, currentPoint: pt } : null));
+
+        // Snap-detect closest input port within 42px
+        let closestId: string | null = null;
+        let closestDist = 42;
+        Object.entries(portMap.portIn).forEach(([id, port]) => {
+          if (id === drawingWire.sourceId) return;
+          const dist = Math.hypot(port.x - pt.x, port.y - pt.y);
+          if (dist < closestDist) {
+            closestDist = dist;
+            closestId = id;
+          }
+        });
+        setHoveredInputNodeId(closestId);
+      } else if (wireDragState && activeWorkflow) {
+        const pt = getStageRelativePoint(e.clientX, e.clientY);
+        const deltaX = pt.x - wireDragState.anchorX;
+        const nextOffset = Math.max(-240, Math.min(240, Math.round(wireDragState.startOffset + deltaX)));
+        onUpdateWorkflow({
+          ...activeWorkflow,
+          customConnections: (activeWorkflow.customConnections ?? []).map((c) =>
+            c.id === wireDragState.wireId ? { ...c, bendOffset: nextOffset } : c
+          ),
+        });
+      }
+    };
+
+    const onPointerUp = (e: PointerEvent) => {
+      if (drawingWire) {
+        const pt = getStageRelativePoint(e.clientX, e.clientY);
+        const movedDist = Math.hypot(
+          pt.x - drawingWire.startPoint.x,
+          pt.y - drawingWire.startPoint.y
+        );
+
+        if (drawingWire.mode === 'drag' && movedDist < 10) {
+          // Short tap turns into click-to-connect mode
+          setDrawingWire((prev) => (prev ? { ...prev, mode: 'click' } : null));
+          showNotice('Now click any target node input port to connect (Esc to cancel).');
+          return;
+        }
+
+        // Check hovered input port or element under cursor
+        let targetId = hoveredInputNodeId;
+        if (!targetId) {
+          const el = document.elementFromPoint(e.clientX, e.clientY) as HTMLElement | null;
+          const nodeEl = el?.closest('[data-node-id]') as HTMLElement | null;
+          if (nodeEl?.dataset.nodeId && nodeEl.dataset.nodeId !== drawingWire.sourceId) {
+            targetId = nodeEl.dataset.nodeId;
+          }
+        }
+
+        if (targetId && targetId !== drawingWire.sourceId) {
+          handleCompleteWire(drawingWire.sourceId, drawingWire.sourcePort, targetId);
+        } else if (drawingWire.mode === 'drag') {
+          setDrawingWire(null);
+          setHoveredInputNodeId(null);
+        }
+      }
+      if (wireDragState) {
+        setWireDragState(null);
+      }
+    };
+
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', onPointerUp);
+    return () => {
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+    };
+  }, [
+    drawingWire,
+    wireDragState,
+    hoveredInputNodeId,
+    portMap.portIn,
+    activeWorkflow,
+    getStageRelativePoint,
+    handleCompleteWire,
+    onUpdateWorkflow,
+    showNotice,
+  ]);
+
+  const handleUpdateWire = (wireId: string, patch: Partial<WorkflowConnection>) => {
+    if (!activeWorkflow) return;
+    onUpdateWorkflow({
+      ...activeWorkflow,
+      customConnections: (activeWorkflow.customConnections ?? []).map((c) =>
+        c.id === wireId ? { ...c, ...patch } : c
+      ),
+    });
+  };
+
+  const handleReverseWire = (wireId: string) => {
+    if (!activeWorkflow) return;
+    onUpdateWorkflow({
+      ...activeWorkflow,
+      customConnections: (activeWorkflow.customConnections ?? []).map((c) =>
+        c.id === wireId
+          ? {
+              ...c,
+              sourceId: c.targetId,
+              targetId: c.sourceId,
+              sourcePort: 'main',
+            }
+          : c
+      ),
+    });
+    showNotice('Reversed wire direction.');
+  };
+
+  const handleDeleteWire = (wireId: string) => {
+    if (!activeWorkflow) return;
+    onUpdateWorkflow({
+      ...activeWorkflow,
+      customConnections: (activeWorkflow.customConnections ?? []).filter((c) => c.id !== wireId),
+    });
+    if (selectedWireId === wireId) setSelectedWireId(null);
+    showNotice('Custom wire removed.');
+  };
+
+  const handleClearCustomWires = () => {
+    if (!activeWorkflow) return;
+    onUpdateWorkflow({ ...activeWorkflow, customConnections: [] });
+    setSelectedWireId(null);
+    showNotice('Cleared all custom connection wires.');
   };
 
   const handleDeleteSelectedStep = () => {
     if (!activeWorkflow || !selectedRef) return;
     if (selectedRef.parentConditionId && selectedRef.branch) {
       const branchKey = selectedRef.branch;
+      const prunedConnections = (activeWorkflow.customConnections ?? []).filter(
+        (c) => c.sourceId !== selectedRef.stepId && c.targetId !== selectedRef.stepId
+      );
       onUpdateWorkflow({
         ...activeWorkflow,
+        customConnections: prunedConnections,
         steps: activeWorkflow.steps.map((s) =>
           s.id === selectedRef.parentConditionId
             ? {
@@ -571,8 +1280,16 @@ export const WorkflowBuilderModule: React.FC<WorkflowBuilderModuleProps> = ({
       });
       setSelectedRef(null);
     } else if (activeWorkflow.steps.length > 1) {
+      const removedStep = activeWorkflow.steps.find((s) => s.id === selectedRef.stepId);
+      const removedIds = new Set<string>([selectedRef.stepId]);
+      removedStep?.yesBranch?.forEach((b) => removedIds.add(b.id));
+      removedStep?.noBranch?.forEach((b) => removedIds.add(b.id));
+      const prunedConnections = (activeWorkflow.customConnections ?? []).filter(
+        (c) => !removedIds.has(c.sourceId) && !removedIds.has(c.targetId)
+      );
       onUpdateWorkflow({
         ...activeWorkflow,
+        customConnections: prunedConnections,
         steps: activeWorkflow.steps.filter((s) => s.id !== selectedRef.stepId),
       });
       setSelectedRef(null);
@@ -908,10 +1625,433 @@ export const WorkflowBuilderModule: React.FC<WorkflowBuilderModuleProps> = ({
                 </div>
               )}
 
-              {/* Dotted Canvas + Side Step Editor */}
+              {/* Canvas Wire Path & Drag-and-Drop Toolbar */}
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50/80 px-4 py-2.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-[11px] font-semibold text-slate-600">Wire Path</span>
+                  <div className="inline-flex items-center rounded-lg border border-slate-200 bg-white p-0.5">
+                    {WIRE_STYLE_OPTIONS.map((styleOpt) => {
+                      const isActive = activeWireStyle === styleOpt;
+                      return (
+                        <button
+                          key={styleOpt}
+                          type="button"
+                          onClick={() => handleSetWireStyle(styleOpt)}
+                          title={WIRE_STYLE_META[styleOpt].description}
+                          className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                            isActive
+                              ? 'bg-slate-900 text-white shadow-sm'
+                              : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                          }`}
+                        >
+                          {styleOpt === 'bezier' && <Spline className="h-3 w-3" />}
+                          {styleOpt === 'orthogonal' && <CornerDownRight className="h-3 w-3" />}
+                          {styleOpt === 'straight' && <Minus className="h-3 w-3 -rotate-45" />}
+                          {WIRE_STYLE_META[styleOpt].shortLabel}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (connectModeArmed || drawingWire) {
+                        setConnectModeArmed(false);
+                        setDrawingWire(null);
+                        setHoveredInputNodeId(null);
+                      } else {
+                        setConnectModeArmed(true);
+                        showNotice('Drag from any node bottom port or click a source port to draw a wire.');
+                      }
+                    }}
+                    className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                      connectModeArmed || drawingWire
+                        ? 'border-blue-600 bg-blue-600 text-white'
+                        : 'border-slate-200 bg-white text-slate-700 hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700'
+                    }`}
+                  >
+                    <Cable className="h-3 w-3" />
+                    {drawingWire ? 'Cancel Wire' : connectModeArmed ? 'Connecting...' : 'Connect Wire'}
+                  </button>
+
+                  {customConnections.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={handleClearCustomWires}
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-600 hover:border-red-200 hover:bg-red-50 hover:text-red-600 whitespace-nowrap"
+                      title="Remove all custom wires"
+                    >
+                      <RotateCcw className="h-3 w-3" />
+                      Clear {customConnections.length} wire{customConnections.length !== 1 ? 's' : ''}
+                    </button>
+                  )}
+                </div>
+
+                <AnimatePresence mode="wait">
+                  <motion.p
+                    key={canvasNotice ?? (dragPayload ? 'dragging' : drawingWire ? 'wiring' : 'idle')}
+                    initial={{ opacity: 0, y: 4 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -4 }}
+                    transition={DROP_SLOT_SPRING}
+                    className="text-[11px] text-slate-500"
+                  >
+                    {canvasNotice ? (
+                      <span className="font-medium text-blue-700">{canvasNotice}</span>
+                    ) : dragPayload ? (
+                      <span className="font-medium text-blue-700">Drop onto a highlighted blue slot</span>
+                    ) : drawingWire ? (
+                      <span className="font-medium text-blue-700">
+                        Click any top node port to connect · Esc to cancel
+                      </span>
+                    ) : (
+                      'Drag handles to reorder · Drag ports to wire'
+                    )}
+                  </motion.p>
+                </AnimatePresence>
+              </div>
+
+              {/* Dotted Canvas + Side Step / Wire Inspector */}
+              <MotionConfig reducedMotion="user">
               <div className="grid flex-1 grid-cols-1 lg:grid-cols-12">
-                <div className="workflow-canvas-grid min-h-[460px] overflow-y-auto p-5 lg:col-span-8">
-                  <div className="mx-auto flex max-w-2xl flex-col items-center">
+                <div
+                  className="workflow-canvas-grid relative min-h-[500px] overflow-auto lg:col-span-8"
+                  onClick={(e) => {
+                    if (e.target === e.currentTarget) {
+                      setSelectedWireId(null);
+                      if (drawingWire?.mode === 'click') {
+                        setDrawingWire(null);
+                        setHoveredInputNodeId(null);
+                      }
+                    }
+                  }}
+                >
+                  <LayoutGroup id={`wf-canvas-${activeWorkflow.id}`}>
+                  <div
+                    ref={stageRef}
+                    className="relative mx-auto flex min-w-[560px] max-w-3xl flex-col items-center px-14 py-7"
+                  >
+                    {/* Live SVG Wire Path Overlay */}
+                    {portMap.width > 0 && portMap.height > 0 && (
+                      <svg
+                        className="pointer-events-none absolute inset-0 z-0 overflow-visible"
+                        width={portMap.width}
+                        height={portMap.height}
+                        aria-hidden="true"
+                      >
+                        <defs>
+                          {(['slate', 'emerald', 'blue', 'amber', 'rose'] as WorkflowWireColor[]).map(
+                            (colorKey) => (
+                              <marker
+                                key={colorKey}
+                                id={`wf-arrow-${colorKey}`}
+                                viewBox="0 0 10 10"
+                                refX="8"
+                                refY="5"
+                                markerWidth="6"
+                                markerHeight="6"
+                                orient="auto-start-reverse"
+                              >
+                                <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill={WIRE_COLOR_HEX[colorKey].stroke} />
+                              </marker>
+                            )
+                          )}
+                          <marker
+                            id="wf-arrow-preview"
+                            viewBox="0 0 10 10"
+                            refX="8"
+                            refY="5"
+                            markerWidth="6"
+                            markerHeight="6"
+                            orient="auto-start-reverse"
+                          >
+                            <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#2563eb" />
+                          </marker>
+                        </defs>
+
+                        {/* 1. Primary Main Sequence Wires */}
+                        {activeWorkflow.steps.map((step, index) => {
+                          if (index >= activeWorkflow.steps.length - 1) return null;
+                          const nextStep = activeWorkflow.steps[index + 1];
+                          const isCondition = step.type === 'condition';
+                          const start = isCondition
+                            ? portMap.afterBlock[step.id] ?? portMap.portOut[`${step.id}:main`]
+                            : portMap.portOut[`${step.id}:main`];
+                          const end = portMap.portIn[nextStep.id];
+                          if (!start || !end) return null;
+
+                          const isConnectorActive = activeConnectorIndex === index;
+                          const isNodeDone = completedExecNodeIds.includes(step.id);
+                          const wireGeom = computeWirePath(start, end, activeWireStyle, 0);
+                          const stroke =
+                            isConnectorActive || isNodeDone ? '#10b981' : '#94a3b8';
+                          const markerId =
+                            isConnectorActive || isNodeDone ? 'wf-arrow-emerald' : 'wf-arrow-slate';
+
+                          return (
+                            <g key={`seq-${step.id}-${nextStep.id}`}>
+                              <path
+                                d={wireGeom.d}
+                                fill="none"
+                                stroke={stroke}
+                                strokeWidth={isConnectorActive ? 2.5 : 1.75}
+                                strokeLinecap="round"
+                                strokeLinejoin="round"
+                                markerEnd={`url(#${markerId})`}
+                                className="transition-colors duration-200"
+                              />
+                              {isConnectorActive && (
+                                <path
+                                  d={wireGeom.d}
+                                  fill="none"
+                                  stroke="#34d399"
+                                  strokeWidth={3}
+                                  strokeLinecap="round"
+                                  className="workflow-wire-animated"
+                                />
+                              )}
+                            </g>
+                          );
+                        })}
+
+                        {/* 2. Condition Yes / No Fork Wires */}
+                        {activeWorkflow.steps.map((step) => {
+                          if (step.type !== 'condition') return null;
+                          const condOut = portMap.portOut[`${step.id}:main`];
+                          const yesTarget = portMap.branchTop[`${step.id}:yesBranch`];
+                          const noTarget = portMap.branchTop[`${step.id}:noBranch`];
+                          if (!condOut) return null;
+                          const isForkActive = activeForkConditionId === step.id;
+
+                          return (
+                            <g key={`fork-${step.id}`}>
+                              {yesTarget && (() => {
+                                const g = computeWirePath(
+                                  condOut,
+                                  yesTarget,
+                                  activeWireStyle === 'straight' ? 'straight' : activeWireStyle,
+                                  0,
+                                  true
+                                );
+                                return (
+                                  <>
+                                    <path
+                                      d={g.d}
+                                      fill="none"
+                                      stroke={isForkActive ? '#059669' : '#34d399'}
+                                      strokeWidth={isForkActive ? 2.5 : 1.8}
+                                      strokeLinecap="round"
+                                      strokeLinejoin="round"
+                                      markerEnd="url(#wf-arrow-emerald)"
+                                    />
+                                    {isForkActive && (
+                                      <path
+                                        d={g.d}
+                                        fill="none"
+                                        stroke="#10b981"
+                                        strokeWidth={2.75}
+                                        className="workflow-wire-animated"
+                                      />
+                                    )}
+                                  </>
+                                );
+                              })()}
+                              {noTarget && (() => {
+                                const g = computeWirePath(
+                                  condOut,
+                                  noTarget,
+                                  activeWireStyle === 'straight' ? 'straight' : activeWireStyle,
+                                  0,
+                                  true
+                                );
+                                return (
+                                  <>
+                                    <path
+                                      d={g.d}
+                                      fill="none"
+                                      stroke={isForkActive ? '#64748b' : '#cbd5e1'}
+                                      strokeWidth={1.7}
+                                      strokeLinecap="round"
+                                      strokeLinejoin="round"
+                                      markerEnd="url(#wf-arrow-slate)"
+                                    />
+                                    {isForkActive && (
+                                      <path
+                                        d={g.d}
+                                        fill="none"
+                                        stroke="#94a3b8"
+                                        strokeWidth={2.2}
+                                        className="workflow-wire-animated"
+                                      />
+                                    )}
+                                  </>
+                                );
+                              })()}
+                            </g>
+                          );
+                        })}
+
+                        {/* 3. Custom User-Drawn Connection Wires */}
+                        {customConnections.map((conn) => {
+                          const start =
+                            portMap.portOut[`${conn.sourceId}:${conn.sourcePort ?? 'main'}`] ??
+                            portMap.portOut[`${conn.sourceId}:main`];
+                          const end = portMap.portIn[conn.targetId];
+                          if (!start || !end) return null;
+
+                          const styleToUse = conn.style ?? activeWireStyle;
+                          const colorKey = conn.color ?? 'blue';
+                          const colorMeta = WIRE_COLOR_HEX[colorKey];
+                          const isSelected = selectedWireId === conn.id;
+                          const isPulsing = activeExecNodeId === conn.sourceId;
+                          const isUpward = end.y < start.y - 10;
+                          const geom = computeWirePath(
+                            start,
+                            end,
+                            styleToUse,
+                            conn.bendOffset ?? 0,
+                            isUpward
+                          );
+
+                          return (
+                            <g key={conn.id} className="pointer-events-auto">
+                              {/* Selection halo */}
+                              {isSelected && (
+                                <path
+                                  d={geom.d}
+                                  fill="none"
+                                  stroke={colorMeta.stroke}
+                                  strokeOpacity={0.22}
+                                  strokeWidth={8}
+                                  strokeLinecap="round"
+                                  strokeLinejoin="round"
+                                />
+                              )}
+                              {/* Visible wire stroke */}
+                              <motion.path
+                                d={geom.d}
+                                fill="none"
+                                stroke={colorMeta.stroke}
+                                strokeWidth={isSelected ? 2.8 : 2.1}
+                                strokeDasharray={conn.dashed ? '6 5' : undefined}
+                                strokeLinecap="round"
+                                strokeLinejoin="round"
+                                markerEnd={`url(#wf-arrow-${colorKey})`}
+                                initial={{ pathLength: 0, opacity: 0 }}
+                                animate={{ pathLength: 1, opacity: 1 }}
+                                transition={{
+                                  pathLength: { type: 'spring', stiffness: 260, damping: 28 },
+                                  opacity: { duration: 0.2 },
+                                }}
+                                className={isPulsing ? 'workflow-wire-animated' : ''}
+                              />
+                              {/* Invisible generous click hit target */}
+                              <path
+                                d={geom.d}
+                                fill="none"
+                                stroke="transparent"
+                                strokeWidth={16}
+                                className="cursor-pointer"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setSelectedWireId(conn.id);
+                                  setSelectedRef(null);
+                                }}
+                              />
+                              {/* Midpoint label pill */}
+                              {conn.label && (
+                                <g
+                                  transform={`translate(${geom.midX}, ${geom.midY - (isSelected ? 18 : 0)})`}
+                                  className="cursor-pointer"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setSelectedWireId(conn.id);
+                                    setSelectedRef(null);
+                                  }}
+                                >
+                                  <rect
+                                    x={-Math.max(36, conn.label.length * 3.8 + 12)}
+                                    y={-10}
+                                    width={Math.max(72, conn.label.length * 7.6 + 24)}
+                                    height={20}
+                                    rx={10}
+                                    fill={colorMeta.badgeBg}
+                                    stroke={isSelected ? colorMeta.stroke : colorMeta.badgeBorder}
+                                    strokeWidth={isSelected ? 1.5 : 1}
+                                  />
+                                  <text
+                                    x={0}
+                                    y={3.5}
+                                    textAnchor="middle"
+                                    fill={colorMeta.badgeText}
+                                    fontSize={10}
+                                    fontWeight={600}
+                                    fontFamily="var(--font-sans)"
+                                  >
+                                    {conn.label}
+                                  </text>
+                                </g>
+                              )}
+                              {/* Draggable bend handle when wire is selected */}
+                              {isSelected && (
+                                <g
+                                  transform={`translate(${geom.handleX}, ${geom.handleY})`}
+                                  className="cursor-ew-resize"
+                                  onPointerDown={(e) => {
+                                    e.stopPropagation();
+                                    e.preventDefault();
+                                    const pt = getStageRelativePoint(e.clientX, e.clientY);
+                                    setWireDragState({
+                                      wireId: conn.id,
+                                      anchorX: pt.x,
+                                      startOffset: conn.bendOffset ?? 0,
+                                      baseStartX: start.x,
+                                    });
+                                  }}
+                                >
+                                  <title>Drag left or right to bend wire path</title>
+                                  <circle
+                                    r={8}
+                                    fill="#ffffff"
+                                    stroke={colorMeta.stroke}
+                                    strokeWidth={2.5}
+                                  />
+                                  <circle r={2.5} fill={colorMeta.stroke} />
+                                </g>
+                              )}
+                            </g>
+                          );
+                        })}
+
+                        {/* 4. Live Drawing Preview Wire */}
+                        {drawingWire && (() => {
+                          const snapEnd =
+                            hoveredInputNodeId && portMap.portIn[hoveredInputNodeId]
+                              ? portMap.portIn[hoveredInputNodeId]
+                              : drawingWire.currentPoint;
+                          const previewGeom = computeWirePath(
+                            drawingWire.startPoint,
+                            snapEnd,
+                            activeWireStyle,
+                            0
+                          );
+                          return (
+                            <path
+                              d={previewGeom.d}
+                              fill="none"
+                              stroke="#2563eb"
+                              strokeWidth={2.5}
+                              strokeLinecap="round"
+                              markerEnd="url(#wf-arrow-preview)"
+                              className="workflow-wire-preview"
+                            />
+                          );
+                        })()}
+                      </svg>
+                    )}
+
+                    {/* Nodes & Drag-and-Drop Reorder Slots */}
                     {activeWorkflow.steps.map((step, index) => {
                       const style = NODE_STYLE[step.type];
                       const isStepSelected =
@@ -923,33 +2063,197 @@ export const WorkflowBuilderModule: React.FC<WorkflowBuilderModuleProps> = ({
                       const isNodeRunning = activeExecNodeId === step.id;
                       const isNodeDone = completedExecNodeIds.includes(step.id);
                       const isForkActive = activeForkConditionId === step.id;
-                      const isConnectorActive = activeConnectorIndex === index;
+                      const isBeingDragged =
+                        dragPayload?.kind === 'main' && dragPayload.stepId === step.id;
+                      const isInputDropTarget =
+                        Boolean(drawingWire && drawingWire.sourceId !== step.id) &&
+                        hoveredInputNodeId === step.id;
+                      const isValidWireTarget = Boolean(
+                        drawingWire && drawingWire.sourceId !== step.id
+                      );
+
+                      const isTopDropActive =
+                        dragPayload?.kind === 'main' &&
+                        dropTarget?.kind === 'main' &&
+                        dropTarget.toIndex === index &&
+                        dragPayload.fromIndex !== index &&
+                        dragPayload.fromIndex + 1 !== index;
+
+                      const isRecentlyMoved = recentlyMovedNodeId === step.id;
 
                       return (
                         <React.Fragment key={step.id}>
+                          {/* Drop Slot Above Main Node */}
+                          <motion.div
+                            layout
+                            transition={DROP_SLOT_SPRING}
+                            onDragOver={(e) => {
+                              if (dragPayload?.kind !== 'main') return;
+                              e.preventDefault();
+                              e.dataTransfer.dropEffect = 'move';
+                              setDropTarget({ kind: 'main', toIndex: index });
+                            }}
+                            onDragLeave={() => {
+                              if (dropTarget?.kind === 'main' && dropTarget.toIndex === index) {
+                                setDropTarget(null);
+                              }
+                            }}
+                            onDrop={(e) => handleDropOnMainSlot(e, index)}
+                            className={`relative z-10 flex w-full max-w-md items-center justify-center ${
+                              dragPayload?.kind === 'main'
+                                ? isTopDropActive
+                                  ? 'h-11 my-1.5'
+                                  : 'h-6'
+                                : index === 0
+                                  ? 'h-2'
+                                  : 'h-9'
+                            }`}
+                          >
+                            <AnimatePresence>
+                              {isTopDropActive && (
+                                <motion.div
+                                  key="active-drop-slot"
+                                  initial={{ opacity: 0, scaleX: 0.88, scaleY: 0.55 }}
+                                  animate={{ opacity: 1, scaleX: 1, scaleY: 1 }}
+                                  exit={{ opacity: 0, scaleX: 0.9, scaleY: 0.5 }}
+                                  transition={DROP_SLOT_SPRING}
+                                  className="workflow-drop-indicator flex w-full items-center justify-center gap-2 rounded-lg border-2 border-dashed border-blue-500 bg-blue-50/95 px-3 py-1.5 text-[11px] font-semibold text-blue-700"
+                                >
+                                  <span>Release to snap step here</span>
+                                </motion.div>
+                              )}
+                              {!isTopDropActive && dragPayload?.kind === 'main' && (
+                                <motion.div
+                                  key="idle-drop-guide"
+                                  initial={{ opacity: 0, scaleX: 0.6 }}
+                                  animate={{ opacity: 1, scaleX: 1 }}
+                                  exit={{ opacity: 0, scaleX: 0.6 }}
+                                  transition={DROP_SLOT_SPRING}
+                                  className="h-0.5 w-24 rounded-full bg-blue-200/80"
+                                />
+                              )}
+                            </AnimatePresence>
+                          </motion.div>
+
                           {/* Main Node Card */}
-                          <div
-                            onClick={() => setSelectedRef({ stepId: step.id })}
+                          <motion.div
+                            layout="position"
+                            layoutId={`wf-main-node-${step.id}`}
+                            data-node-id={step.id}
+                            draggable={!isTestRunning && !drawingWire && !wireDragState && !connectModeArmed}
+                            onDragStart={(e) =>
+                              handleMainDragStart(
+                                e as unknown as React.DragEvent,
+                                step.id,
+                                index
+                              )
+                            }
+                            onDragEnd={clearDragState}
+                            onLayoutAnimationStart={() => syncPortsDuringSpring(480)}
+                            onLayoutAnimationComplete={measurePorts}
+                            initial={{ opacity: 0, y: 12, scale: 0.96 }}
+                            animate={
+                              isBeingDragged
+                                ? { opacity: 0.42, scale: 0.965, y: 0 }
+                                : isRecentlyMoved
+                                  ? {
+                                      opacity: 1,
+                                      y: 0,
+                                      scale: [1.045, 0.992, 1],
+                                      boxShadow: [
+                                        '0 14px 28px -10px rgba(37, 99, 235, 0.32)',
+                                        '0 4px 12px -4px rgba(37, 99, 235, 0.14)',
+                                        '0 1px 2px 0 rgba(15, 23, 42, 0.05)',
+                                      ],
+                                    }
+                                  : isNodeRunning
+                                    ? { opacity: 1, y: 0, scale: 1.015 }
+                                    : { opacity: 1, y: 0, scale: 1 }
+                            }
+                            transition={
+                              isRecentlyMoved
+                                ? {
+                                    layout: NODE_SPRING,
+                                    scale: { duration: 0.46, ease: [0.22, 1, 0.36, 1] },
+                                    boxShadow: { duration: 0.65, ease: 'easeOut' },
+                                  }
+                                : { layout: NODE_SPRING, ...NODE_SPRING }
+                            }
+                            onClick={() => {
+                              if (drawingWire && drawingWire.sourceId !== step.id) {
+                                handleCompleteWire(
+                                  drawingWire.sourceId,
+                                  drawingWire.sourcePort,
+                                  step.id
+                                );
+                                return;
+                              }
+                              setSelectedRef({ stepId: step.id });
+                              setSelectedWireId(null);
+                            }}
                             role="button"
                             tabIndex={0}
                             onKeyDown={(e) => {
                               if (e.key === 'Enter' || e.key === ' ') {
                                 e.preventDefault();
                                 setSelectedRef({ stepId: step.id });
+                                setSelectedWireId(null);
                               }
                             }}
-                            className={`relative w-full max-w-md rounded-xl border bg-white p-4 text-left transition-all ${
-                              isNodeRunning
-                                ? 'workflow-node-running border-emerald-500 scale-[1.015]'
-                                : isNodeDone
-                                  ? 'border-emerald-400 bg-emerald-50/35'
-                                  : isStepSelected
-                                    ? 'border-blue-600 ring-2 ring-blue-600/20 shadow-sm'
-                                    : `${style.border} hover:border-blue-400`
+                            className={`group relative z-10 w-full max-w-md rounded-xl border bg-white p-4 text-left transition-colors ${
+                              isBeingDragged
+                                ? 'border-dashed border-blue-400 shadow-none'
+                                : isRecentlyMoved
+                                  ? 'border-blue-500 ring-2 ring-blue-500/30'
+                                  : isInputDropTarget
+                                    ? 'border-blue-600 ring-4 ring-blue-500/25 shadow-md'
+                                    : isNodeRunning
+                                      ? 'workflow-node-running border-emerald-500'
+                                      : isNodeDone
+                                        ? 'border-emerald-400 bg-emerald-50/35'
+                                        : isStepSelected
+                                          ? 'border-blue-600 ring-2 ring-blue-600/20 shadow-sm'
+                                          : `${style.border} hover:border-blue-400`
                             }`}
                           >
-                            <div className="flex items-start justify-between gap-3">
-                              <div className="flex items-center gap-2.5 min-w-0">
+                            {/* Top Input Port */}
+                            <button
+                              type="button"
+                              data-port-in={step.id}
+                              aria-label={`Input port for ${step.title}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                if (drawingWire && drawingWire.sourceId !== step.id) {
+                                  handleCompleteWire(
+                                    drawingWire.sourceId,
+                                    drawingWire.sourcePort,
+                                    step.id
+                                  );
+                                }
+                              }}
+                              className={`absolute -top-2 left-1/2 -translate-x-1/2 flex h-4 w-4 items-center justify-center rounded-full border-2 transition-all ${
+                                isInputDropTarget
+                                  ? 'scale-125 border-blue-600 bg-blue-600 shadow-md'
+                                  : isValidWireTarget
+                                    ? 'scale-110 border-blue-500 bg-blue-50 hover:bg-blue-600'
+                                    : 'border-slate-300 bg-white group-hover:border-blue-400'
+                              }`}
+                            >
+                              <span
+                                className={`h-1.5 w-1.5 rounded-full ${
+                                  isInputDropTarget ? 'bg-white' : isValidWireTarget ? 'bg-blue-500' : 'bg-slate-400'
+                                }`}
+                              />
+                            </button>
+
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="flex items-center gap-2 min-w-0">
+                                <span
+                                  className="flex h-6 w-4 shrink-0 cursor-grab items-center justify-center rounded text-slate-300 hover:bg-slate-100 hover:text-slate-600 active:cursor-grabbing"
+                                  title="Drag to reorder node"
+                                >
+                                  <GripVertical className="h-3.5 w-3.5" />
+                                </span>
                                 <span
                                   className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-md font-mono text-[11px] font-semibold transition-colors ${
                                     isNodeDone ? 'bg-emerald-600 text-white' : style.iconBg
@@ -983,7 +2287,7 @@ export const WorkflowBuilderModule: React.FC<WorkflowBuilderModuleProps> = ({
                               </div>
 
                               <div
-                                className="flex items-center gap-1 shrink-0"
+                                className="flex items-center gap-0.5 shrink-0"
                                 onClick={(e) => e.stopPropagation()}
                               >
                                 <button
@@ -1006,218 +2310,404 @@ export const WorkflowBuilderModule: React.FC<WorkflowBuilderModuleProps> = ({
                                 </button>
                               </div>
                             </div>
-                            <p className="mt-2 text-xs text-slate-600">{step.description}</p>
-                            <p className="mt-2.5 border-t border-slate-100 pt-2 font-mono text-[11px] text-slate-500">
+                            <p className="mt-2 pl-6 text-xs text-slate-600">{step.description}</p>
+                            <p className="mt-2.5 border-t border-slate-100 pt-2 pl-6 font-mono text-[11px] text-slate-500">
                               {step.configSummary}
                             </p>
-                          </div>
+
+                            {/* Bottom Output Port (Drag or click to draw custom wire) */}
+                            <button
+                              type="button"
+                              data-port-out={`${step.id}:main`}
+                              aria-label={`Draw wire from ${step.title}`}
+                              title="Drag or click to draw a custom connection wire"
+                              onPointerDown={(e) => handleStartWirePointerDown(e, step.id, 'main')}
+                              onClick={(e) => handleStartWireClick(e, step.id, 'main')}
+                              className={`absolute -bottom-2 left-1/2 -translate-x-1/2 flex h-4 w-4 items-center justify-center rounded-full border-2 transition-all cursor-crosshair ${
+                                connectModeArmed || drawingWire?.sourceId === step.id
+                                  ? 'scale-125 border-blue-600 bg-blue-600 shadow-md'
+                                  : 'border-slate-300 bg-white group-hover:border-blue-500 hover:scale-125 hover:border-blue-600 hover:bg-blue-50'
+                              }`}
+                            >
+                              <span
+                                className={`h-1.5 w-1.5 rounded-full ${
+                                  connectModeArmed || drawingWire?.sourceId === step.id
+                                    ? 'bg-white'
+                                    : 'bg-blue-500'
+                                }`}
+                              />
+                            </button>
+                          </motion.div>
 
                           {/* Branching Yes / No Paths below Condition Nodes */}
                           {isCondition && (
-                            <div className="w-full">
-                              {/* Fork Connector Lines with Execution Trail Particles */}
-                              <div className="relative mx-auto flex h-6 w-px bg-amber-300">
-                                {isForkActive && (
-                                  <>
-                                    <span className="workflow-particle-down" />
-                                    <span
-                                      className="workflow-particle-down"
-                                      style={{ animationDelay: '0.32s' }}
-                                    />
-                                  </>
-                                )}
-                              </div>
-                              <div className="mx-auto grid w-full max-w-xl grid-cols-2">
-                                <div
-                                  className={`relative h-3 rounded-tl-md border-l border-r border-t transition-colors ${
-                                    isForkActive
-                                      ? 'border-emerald-500'
-                                      : 'border-l-emerald-400 border-r-amber-300 border-t-amber-300'
-                                  }`}
-                                >
-                                  {isForkActive && (
-                                    <>
-                                      <span className="workflow-particle-left" />
-                                      <span
-                                        className="workflow-particle-left"
-                                        style={{ animationDelay: '0.28s' }}
-                                      />
-                                    </>
-                                  )}
-                                </div>
-                                <div
-                                  className={`relative h-3 rounded-tr-md border-r border-t transition-colors ${
-                                    isForkActive ? 'border-slate-400' : 'border-slate-300'
-                                  }`}
-                                >
-                                  {isForkActive && <span className="workflow-particle-right" />}
-                                </div>
-                              </div>
+                            <motion.div
+                              layout="position"
+                              transition={NODE_SPRING}
+                              className="relative z-10 w-full max-w-2xl pt-9"
+                            >
+                              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                                {(['yesBranch', 'noBranch'] as const).map((branchKey) => {
+                                  const isYes = branchKey === 'yesBranch';
+                                  const bSteps = isYes ? yesSteps : noSteps;
+                                  const isBranchDropHover =
+                                    dragPayload?.kind === 'branch' &&
+                                    dropTarget?.kind === 'branch' &&
+                                    dropTarget.parentConditionId === step.id &&
+                                    dropTarget.toBranch === branchKey;
 
-                              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 pt-1">
-                                {/* YES Path */}
-                                <div
-                                  className={`rounded-xl border p-3 transition-colors ${
-                                    isForkActive
-                                      ? 'border-emerald-400 bg-emerald-50/75'
-                                      : 'border-emerald-200 bg-emerald-50/45'
-                                  }`}
-                                >
-                                  <div className="mb-2.5 flex items-center justify-between">
-                                    <span className="text-[11px] font-bold text-emerald-800">
-                                      Yes Path
-                                      {isForkActive ? ' · Active Route' : ''}
-                                    </span>
-                                    <span className="font-mono text-[10px] text-emerald-700 tabular-nums">
-                                      {yesSteps.length} step{yesSteps.length !== 1 ? 's' : ''}
-                                    </span>
-                                  </div>
-
-                                  <div className="space-y-2">
-                                    {yesSteps.map((bStep) => {
-                                      const isSelectedBranch =
-                                        selectedRef?.stepId === bStep.id &&
-                                        selectedRef.parentConditionId === step.id &&
-                                        selectedRef.branch === 'yesBranch';
-                                      const isBranchRunning = activeExecNodeId === bStep.id;
-                                      const isBranchDone = completedExecNodeIds.includes(bStep.id);
-                                      return (
-                                        <button
-                                          key={bStep.id}
-                                          type="button"
-                                          onClick={() =>
-                                            setSelectedRef({
-                                              stepId: bStep.id,
-                                              parentConditionId: step.id,
-                                              branch: 'yesBranch',
-                                            })
-                                          }
-                                          className={`block w-full rounded-lg border bg-white p-2.5 text-left transition-all ${
-                                            isBranchRunning
-                                              ? 'workflow-branch-running border-blue-600'
-                                              : isBranchDone
-                                                ? 'border-emerald-400 bg-emerald-50/40'
-                                                : isSelectedBranch
-                                                  ? 'border-blue-600 ring-2 ring-blue-600/20'
-                                                  : 'border-emerald-200 hover:border-emerald-400'
+                                  return (
+                                    <div
+                                      key={branchKey}
+                                      data-branch-box={`${step.id}:${branchKey}`}
+                                      onDragOver={(e) => {
+                                        if (dragPayload?.kind !== 'branch') return;
+                                        e.preventDefault();
+                                        e.dataTransfer.dropEffect = 'move';
+                                        setDropTarget({
+                                          kind: 'branch',
+                                          parentConditionId: step.id,
+                                          toBranch: branchKey,
+                                          toIndex: bSteps.length,
+                                        });
+                                      }}
+                                      onDrop={(e) =>
+                                        handleDropOnBranchSlot(e, step.id, branchKey, bSteps.length)
+                                      }
+                                      className={`rounded-xl border p-3 transition-colors ${
+                                        isBranchDropHover
+                                          ? 'border-blue-500 bg-blue-50/75 ring-2 ring-blue-500/20'
+                                          : isYes
+                                            ? isForkActive
+                                              ? 'border-emerald-400 bg-emerald-50/80'
+                                              : 'border-emerald-200 bg-emerald-50/50'
+                                            : 'border-slate-300 bg-slate-100/75'
+                                      }`}
+                                    >
+                                      <div className="mb-2.5 flex items-center justify-between">
+                                        <span
+                                          className={`text-[11px] font-bold ${
+                                            isYes ? 'text-emerald-800' : 'text-slate-700'
                                           }`}
                                         >
-                                          <p className="flex items-center justify-between text-[10px] font-semibold text-emerald-700">
-                                            <span>{bStep.category}</span>
-                                            {isBranchRunning && (
-                                              <Loader2 className="h-3 w-3 animate-spin text-blue-600" />
-                                            )}
-                                            {isBranchDone && !isBranchRunning && (
-                                              <CheckCircle2 className="h-3 w-3 text-emerald-600" />
-                                            )}
-                                          </p>
-                                          <p className="mt-0.5 text-xs font-semibold text-slate-900">
-                                            {bStep.title}
-                                          </p>
-                                          <p className="mt-1 font-mono text-[10px] text-slate-500">
-                                            {bStep.configSummary}
-                                          </p>
-                                        </button>
-                                      );
-                                    })}
-
-                                    <button
-                                      type="button"
-                                      onClick={() => handleAddBranchStep(step.id, 'yesBranch')}
-                                      className="flex w-full items-center justify-center gap-1 rounded-lg border border-dashed border-emerald-400 bg-white/80 py-1.5 text-[11px] font-semibold text-emerald-800 hover:bg-white"
-                                    >
-                                      <Plus className="h-3 w-3" />
-                                      Add Yes Step
-                                    </button>
-                                  </div>
-                                </div>
-
-                                {/* NO Path */}
-                                <div className="rounded-xl border border-slate-300 bg-slate-100/70 p-3">
-                                  <div className="mb-2.5 flex items-center justify-between">
-                                    <span className="text-[11px] font-bold text-slate-700">
-                                      No Path
-                                    </span>
-                                    <span className="font-mono text-[10px] text-slate-500 tabular-nums">
-                                      {noSteps.length} step{noSteps.length !== 1 ? 's' : ''}
-                                    </span>
-                                  </div>
-
-                                  <div className="space-y-2">
-                                    {noSteps.map((bStep) => {
-                                      const isSelectedBranch =
-                                        selectedRef?.stepId === bStep.id &&
-                                        selectedRef.parentConditionId === step.id &&
-                                        selectedRef.branch === 'noBranch';
-                                      return (
-                                        <button
-                                          key={bStep.id}
-                                          type="button"
-                                          onClick={() =>
-                                            setSelectedRef({
-                                              stepId: bStep.id,
-                                              parentConditionId: step.id,
-                                              branch: 'noBranch',
-                                            })
-                                          }
-                                          className={`block w-full rounded-lg border bg-white p-2.5 text-left transition-all ${
-                                            isSelectedBranch
-                                              ? 'border-blue-600 ring-2 ring-blue-600/20'
-                                              : 'border-slate-200 hover:border-slate-400'
+                                          {isYes ? 'Yes Path' : 'No Path'}
+                                          {isYes && isForkActive ? ' · Active Route' : ''}
+                                        </span>
+                                        <span
+                                          className={`font-mono text-[10px] tabular-nums ${
+                                            isYes ? 'text-emerald-700' : 'text-slate-500'
                                           }`}
                                         >
-                                          <p className="text-[10px] font-semibold text-slate-600">
-                                            {bStep.category}
-                                          </p>
-                                          <p className="mt-0.5 text-xs font-semibold text-slate-900">
-                                            {bStep.title}
-                                          </p>
-                                          <p className="mt-1 font-mono text-[10px] text-slate-500">
-                                            {bStep.configSummary}
-                                          </p>
+                                          {bSteps.length} step{bSteps.length !== 1 ? 's' : ''}
+                                        </span>
+                                      </div>
+
+                                      <div className="space-y-1.5">
+                                        {bSteps.map((bStep, bIndex) => {
+                                          const isSelectedBranch =
+                                            selectedRef?.stepId === bStep.id &&
+                                            selectedRef.parentConditionId === step.id &&
+                                            selectedRef.branch === branchKey;
+                                          const isBranchRunning = activeExecNodeId === bStep.id;
+                                          const isBranchDone = completedExecNodeIds.includes(bStep.id);
+                                          const isBranchDragging =
+                                            dragPayload?.kind === 'branch' &&
+                                            dragPayload.stepId === bStep.id;
+                                          const isBranchWireTarget = Boolean(
+                                            drawingWire && drawingWire.sourceId !== bStep.id
+                                          );
+                                          const isBranchInputHover =
+                                            isBranchWireTarget && hoveredInputNodeId === bStep.id;
+                                          const isBranchSlotActive =
+                                            dragPayload?.kind === 'branch' &&
+                                            dropTarget?.kind === 'branch' &&
+                                            dropTarget.parentConditionId === step.id &&
+                                            dropTarget.toBranch === branchKey &&
+                                            dropTarget.toIndex === bIndex;
+
+                                          return (
+                                            <React.Fragment key={bStep.id}>
+                                              <motion.div
+                                                layout
+                                                transition={DROP_SLOT_SPRING}
+                                                onDragOver={(e) => {
+                                                  if (dragPayload?.kind !== 'branch') return;
+                                                  e.preventDefault();
+                                                  e.stopPropagation();
+                                                  setDropTarget({
+                                                    kind: 'branch',
+                                                    parentConditionId: step.id,
+                                                    toBranch: branchKey,
+                                                    toIndex: bIndex,
+                                                  });
+                                                }}
+                                                onDrop={(e) =>
+                                                  handleDropOnBranchSlot(e, step.id, branchKey, bIndex)
+                                                }
+                                                className={`rounded-full ${
+                                                  isBranchSlotActive
+                                                    ? 'my-1.5 h-1.5 bg-blue-500 shadow-[0_0_8px_rgba(37,99,235,0.45)]'
+                                                    : dragPayload?.kind === 'branch'
+                                                      ? 'h-1.5'
+                                                      : 'h-0'
+                                                }`}
+                                              />
+
+                                              <motion.div
+                                                layout="position"
+                                                layoutId={`wf-branch-node-${bStep.id}`}
+                                                data-node-id={bStep.id}
+                                                draggable={
+                                                  !isTestRunning &&
+                                                  !drawingWire &&
+                                                  !wireDragState &&
+                                                  !connectModeArmed
+                                                }
+                                                onDragStart={(e) =>
+                                                  handleBranchDragStart(
+                                                    e as unknown as React.DragEvent,
+                                                    bStep.id,
+                                                    step.id,
+                                                    branchKey,
+                                                    bIndex
+                                                  )
+                                                }
+                                                onDragEnd={clearDragState}
+                                                onLayoutAnimationStart={() => syncPortsDuringSpring(480)}
+                                                onLayoutAnimationComplete={measurePorts}
+                                                initial={{ opacity: 0, scale: 0.94, y: 8 }}
+                                                animate={
+                                                  isBranchDragging
+                                                    ? { opacity: 0.38, scale: 0.95, y: 0 }
+                                                    : recentlyMovedNodeId === bStep.id
+                                                      ? {
+                                                          opacity: 1,
+                                                          y: 0,
+                                                          scale: [1.055, 0.985, 1],
+                                                        }
+                                                      : { opacity: 1, y: 0, scale: 1 }
+                                                }
+                                                transition={
+                                                  recentlyMovedNodeId === bStep.id
+                                                    ? {
+                                                        layout: NODE_SPRING,
+                                                        scale: {
+                                                          duration: 0.42,
+                                                          ease: [0.22, 1, 0.36, 1],
+                                                        },
+                                                      }
+                                                    : { layout: NODE_SPRING, ...NODE_SPRING }
+                                                }
+                                                onClick={() => {
+                                                  if (drawingWire && drawingWire.sourceId !== bStep.id) {
+                                                    handleCompleteWire(
+                                                      drawingWire.sourceId,
+                                                      drawingWire.sourcePort,
+                                                      bStep.id
+                                                    );
+                                                    return;
+                                                  }
+                                                  setSelectedRef({
+                                                    stepId: bStep.id,
+                                                    parentConditionId: step.id,
+                                                    branch: branchKey,
+                                                  });
+                                                  setSelectedWireId(null);
+                                                }}
+                                                role="button"
+                                                tabIndex={0}
+                                                onKeyDown={(e) => {
+                                                  if (e.key === 'Enter' || e.key === ' ') {
+                                                    e.preventDefault();
+                                                    setSelectedRef({
+                                                      stepId: bStep.id,
+                                                      parentConditionId: step.id,
+                                                      branch: branchKey,
+                                                    });
+                                                    setSelectedWireId(null);
+                                                  }
+                                                }}
+                                                className={`group/branch relative block w-full rounded-lg border bg-white p-2.5 text-left transition-colors ${
+                                                  isBranchDragging
+                                                    ? 'border-dashed border-blue-400'
+                                                    : recentlyMovedNodeId === bStep.id
+                                                      ? 'border-blue-500 ring-2 ring-blue-500/30 shadow-md'
+                                                      : isBranchInputHover
+                                                        ? 'border-blue-600 ring-2 ring-blue-500/30'
+                                                        : isBranchRunning
+                                                          ? 'workflow-branch-running border-blue-600'
+                                                          : isBranchDone
+                                                            ? 'border-emerald-400 bg-emerald-50/40'
+                                                            : isSelectedBranch
+                                                              ? 'border-blue-600 ring-2 ring-blue-600/20'
+                                                              : isYes
+                                                                ? 'border-emerald-200 hover:border-emerald-400'
+                                                                : 'border-slate-200 hover:border-slate-400'
+                                                }`}
+                                              >
+                                                {/* Branch Top Input Port */}
+                                                <button
+                                                  type="button"
+                                                  data-port-in={bStep.id}
+                                                  aria-label={`Input port for ${bStep.title}`}
+                                                  onClick={(e) => {
+                                                    e.stopPropagation();
+                                                    if (
+                                                      drawingWire &&
+                                                      drawingWire.sourceId !== bStep.id
+                                                    ) {
+                                                      handleCompleteWire(
+                                                        drawingWire.sourceId,
+                                                        drawingWire.sourcePort,
+                                                        bStep.id
+                                                      );
+                                                    }
+                                                  }}
+                                                  className={`absolute -top-1.5 left-1/2 -translate-x-1/2 h-3 w-3 rounded-full border-2 transition-all ${
+                                                    isBranchInputHover
+                                                      ? 'scale-125 border-blue-600 bg-blue-600'
+                                                      : isBranchWireTarget
+                                                        ? 'border-blue-500 bg-blue-50'
+                                                        : 'border-slate-300 bg-white opacity-0 group-hover/branch:opacity-100'
+                                                  }`}
+                                                />
+
+                                                <div className="flex items-start gap-1.5">
+                                                  <GripVertical className="mt-0.5 h-3.5 w-3.5 shrink-0 cursor-grab text-slate-300 hover:text-slate-600" />
+                                                  <div className="min-w-0 flex-1">
+                                                    <p
+                                                      className={`flex items-center justify-between text-[10px] font-semibold ${
+                                                        isYes ? 'text-emerald-700' : 'text-slate-600'
+                                                      }`}
+                                                    >
+                                                      <span>{bStep.category}</span>
+                                                      {isBranchRunning && (
+                                                        <Loader2 className="h-3 w-3 animate-spin text-blue-600" />
+                                                      )}
+                                                      {isBranchDone && !isBranchRunning && (
+                                                        <CheckCircle2 className="h-3 w-3 text-emerald-600" />
+                                                      )}
+                                                    </p>
+                                                    <p className="mt-0.5 text-xs font-semibold text-slate-900">
+                                                      {bStep.title}
+                                                    </p>
+                                                    <p className="mt-1 font-mono text-[10px] text-slate-500">
+                                                      {bStep.configSummary}
+                                                    </p>
+                                                  </div>
+                                                </div>
+
+                                                {/* Branch Bottom Output Port */}
+                                                <button
+                                                  type="button"
+                                                  data-port-out={`${bStep.id}:main`}
+                                                  aria-label={`Draw wire from ${bStep.title}`}
+                                                  title="Drag or click to draw wire"
+                                                  onPointerDown={(e) =>
+                                                    handleStartWirePointerDown(
+                                                      e,
+                                                      bStep.id,
+                                                      isYes ? 'yes' : 'no'
+                                                    )
+                                                  }
+                                                  onClick={(e) =>
+                                                    handleStartWireClick(
+                                                      e,
+                                                      bStep.id,
+                                                      isYes ? 'yes' : 'no'
+                                                    )
+                                                  }
+                                                  className={`absolute -bottom-1.5 left-1/2 -translate-x-1/2 h-3 w-3 rounded-full border-2 cursor-crosshair transition-all ${
+                                                    connectModeArmed ||
+                                                    drawingWire?.sourceId === bStep.id
+                                                      ? 'border-blue-600 bg-blue-600 opacity-100'
+                                                      : 'border-blue-400 bg-white opacity-0 group-hover/branch:opacity-100 hover:bg-blue-50'
+                                                  }`}
+                                                />
+                                              </motion.div>
+                                            </React.Fragment>
+                                          );
+                                        })}
+
+                                        <button
+                                          type="button"
+                                          onClick={() => handleAddBranchStep(step.id, branchKey)}
+                                          className={`flex w-full items-center justify-center gap-1 rounded-lg border border-dashed bg-white/80 py-1.5 text-[11px] font-semibold hover:bg-white ${
+                                            isYes
+                                              ? 'border-emerald-400 text-emerald-800'
+                                              : 'border-slate-400 text-slate-700'
+                                          }`}
+                                        >
+                                          <Plus className="h-3 w-3" />
+                                          {isYes ? 'Add Yes Step' : 'Add No Step'}
                                         </button>
-                                      );
-                                    })}
-
-                                    <button
-                                      type="button"
-                                      onClick={() => handleAddBranchStep(step.id, 'noBranch')}
-                                      className="flex w-full items-center justify-center gap-1 rounded-lg border border-dashed border-slate-400 bg-white/80 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-white"
-                                    >
-                                      <Plus className="h-3 w-3" />
-                                      Add No Step
-                                    </button>
-                                  </div>
-                                </div>
+                                      </div>
+                                    </div>
+                                  );
+                                })}
                               </div>
-                            </div>
-                          )}
-
-                          {index < activeWorkflow.steps.length - 1 && (
-                            <div className="relative flex h-8 flex-col items-center justify-center">
-                              <div
-                                className={`h-full w-px transition-colors ${
-                                  isConnectorActive || isNodeDone ? 'bg-emerald-400' : 'bg-slate-300'
-                                }`}
-                              />
-                              {isConnectorActive && (
-                                <>
-                                  <span className="workflow-particle-down" />
-                                  <span
-                                    className="workflow-particle-down"
-                                    style={{ animationDelay: '0.32s' }}
-                                  />
-                                </>
-                              )}
-                              <ArrowDown className="-mt-1 h-3.5 w-3.5 text-slate-400" />
-                            </div>
+                              {/* Anchor for outgoing primary wire below the condition branch container */}
+                              <div data-after-block={step.id} className="mx-auto mt-1 h-1 w-1" />
+                            </motion.div>
                           )}
                         </React.Fragment>
                       );
                     })}
 
+                    {/* End Drop Slot for Main Node Reordering */}
+                    <motion.div
+                      layout
+                      transition={DROP_SLOT_SPRING}
+                      onDragOver={(e) => {
+                        if (dragPayload?.kind !== 'main') return;
+                        e.preventDefault();
+                        e.dataTransfer.dropEffect = 'move';
+                        setDropTarget({ kind: 'main', toIndex: activeWorkflow.steps.length });
+                      }}
+                      onDragLeave={() => {
+                        if (
+                          dropTarget?.kind === 'main' &&
+                          dropTarget.toIndex === activeWorkflow.steps.length
+                        ) {
+                          setDropTarget(null);
+                        }
+                      }}
+                      onDrop={(e) => handleDropOnMainSlot(e, activeWorkflow.steps.length)}
+                      className={`relative z-10 flex w-full max-w-md items-center justify-center ${
+                        dragPayload?.kind === 'main'
+                          ? dropTarget?.kind === 'main' &&
+                            dropTarget.toIndex === activeWorkflow.steps.length &&
+                            dragPayload.fromIndex !== activeWorkflow.steps.length - 1
+                            ? 'my-2 h-11'
+                            : 'mt-2 h-6'
+                          : 'h-3'
+                      }`}
+                    >
+                      <AnimatePresence>
+                        {dragPayload?.kind === 'main' &&
+                          dropTarget?.kind === 'main' &&
+                          dropTarget.toIndex === activeWorkflow.steps.length &&
+                          dragPayload.fromIndex !== activeWorkflow.steps.length - 1 && (
+                            <motion.div
+                              key="end-drop-slot"
+                              initial={{ opacity: 0, scaleX: 0.88, scaleY: 0.55 }}
+                              animate={{ opacity: 1, scaleX: 1, scaleY: 1 }}
+                              exit={{ opacity: 0, scaleX: 0.9, scaleY: 0.5 }}
+                              transition={DROP_SLOT_SPRING}
+                              className="workflow-drop-indicator flex w-full items-center justify-center rounded-lg border-2 border-dashed border-blue-500 bg-blue-50/95 px-3 py-1.5 text-[11px] font-semibold text-blue-700"
+                            >
+                              Release to snap step at end
+                            </motion.div>
+                          )}
+                      </AnimatePresence>
+                    </motion.div>
+
                     {/* Add Main Node Buttons */}
-                    <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
+                    <motion.div
+                      layout="position"
+                      transition={NODE_SPRING}
+                      className="relative z-10 mt-3 flex flex-wrap items-center justify-center gap-2"
+                    >
                       <button
                         type="button"
                         onClick={() => handleAddStep('condition')}
@@ -1234,25 +2724,239 @@ export const WorkflowBuilderModule: React.FC<WorkflowBuilderModuleProps> = ({
                         <Plus className="h-3.5 w-3.5" />
                         Add Action
                       </button>
-                    </div>
+                    </motion.div>
                   </div>
+                  </LayoutGroup>
                 </div>
 
-                {/* Right: Step Inspector */}
+                {/* Right: Step Configuration or Wire Path Inspector */}
                 <div className="border-t border-slate-200 bg-white p-5 lg:col-span-4 lg:border-l lg:border-t-0">
-                  <div className="flex items-center gap-2 border-b border-slate-100 pb-4">
-                    <SlidersHorizontal className="h-4 w-4 text-slate-500" />
-                    <h3 className="font-display text-sm font-semibold text-slate-900">
-                      Step Configuration
-                    </h3>
+                  <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-4">
+                    <div className="flex items-center gap-2">
+                      {selectedWire ? (
+                        <Cable className="h-4 w-4 text-blue-600" />
+                      ) : (
+                        <SlidersHorizontal className="h-4 w-4 text-slate-500" />
+                      )}
+                      <h3 className="font-display text-sm font-semibold text-slate-900">
+                        {selectedWire ? 'Wire Path Configuration' : 'Step Configuration'}
+                      </h3>
+                    </div>
+                    {selectedWire && (
+                      <button
+                        type="button"
+                        onClick={() => setSelectedWireId(null)}
+                        className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                        aria-label="Close wire inspector"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    )}
                   </div>
 
-                  {!activeStep ? (
-                    <div className="py-10 text-center">
-                      <p className="text-xs font-medium text-slate-700">Click any node or branch step</p>
-                      <p className="mt-1 text-xs text-slate-500">
-                        Customize triggers, Yes/No branching conditions, delays, or channel actions right here.
-                      </p>
+                  <AnimatePresence mode="wait">
+                  <motion.div
+                    key={selectedWire ? `wire-${selectedWire.id}` : activeStep ? `step-${activeStep.id}` : 'empty'}
+                    initial={{ opacity: 0, y: 6 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -4 }}
+                    transition={DROP_SLOT_SPRING}
+                  >
+                  {selectedWire ? (
+                    <div className="mt-4 space-y-4">
+                      {/* Source -> Target Summary */}
+                      <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs">
+                        <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                          Connected Route
+                        </p>
+                        <p className="mt-1 font-semibold text-slate-900 truncate">
+                          {nodeLookup[selectedWire.sourceId]?.title ?? 'Unknown step'}
+                        </p>
+                        <p className="my-0.5 text-[10px] text-slate-400">↓ connects to</p>
+                        <p className="font-semibold text-slate-900 truncate">
+                          {nodeLookup[selectedWire.targetId]?.title ?? 'Unknown step'}
+                        </p>
+                      </div>
+
+                      <div>
+                        <label className="mb-1 block text-xs font-medium text-slate-700">
+                          Wire Label
+                        </label>
+                        <input
+                          type="text"
+                          value={selectedWire.label ?? ''}
+                          placeholder="e.g. Retry path, VIP escalation"
+                          onChange={(e) =>
+                            handleUpdateWire(selectedWire.id, { label: e.target.value })
+                          }
+                          className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 focus:border-blue-500 focus:outline-none"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="mb-1.5 block text-xs font-medium text-slate-700">
+                          Path Style
+                        </label>
+                        <div className="grid grid-cols-3 gap-1.5">
+                          {WIRE_STYLE_OPTIONS.map((styleOpt) => {
+                            const active = (selectedWire.style ?? activeWireStyle) === styleOpt;
+                            return (
+                              <button
+                                key={styleOpt}
+                                type="button"
+                                onClick={() =>
+                                  handleUpdateWire(selectedWire.id, { style: styleOpt })
+                                }
+                                className={`flex flex-col items-center gap-1 rounded-lg border px-2 py-2 text-[11px] font-semibold transition-colors ${
+                                  active
+                                    ? 'border-blue-600 bg-blue-50 text-blue-700'
+                                    : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                                }`}
+                              >
+                                {styleOpt === 'bezier' && <Spline className="h-3.5 w-3.5" />}
+                                {styleOpt === 'orthogonal' && <CornerDownRight className="h-3.5 w-3.5" />}
+                                {styleOpt === 'straight' && <Minus className="h-3.5 w-3.5 -rotate-45" />}
+                                {WIRE_STYLE_META[styleOpt].shortLabel}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      <div>
+                        <div className="mb-1 flex items-center justify-between">
+                          <label className="text-xs font-medium text-slate-700">
+                            Curve / Route Bend Offset
+                          </label>
+                          <div className="flex items-center gap-2">
+                            <span className="font-mono text-[11px] text-slate-600 tabular-nums">
+                              {selectedWire.bendOffset ?? 0}px
+                            </span>
+                            {(selectedWire.bendOffset ?? 0) !== 0 && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleUpdateWire(selectedWire.id, { bendOffset: 0 })
+                                }
+                                className="text-[10px] font-semibold text-blue-600 hover:text-blue-800"
+                              >
+                                Reset
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                        <input
+                          type="range"
+                          min={-240}
+                          max={240}
+                          step={5}
+                          value={selectedWire.bendOffset ?? 0}
+                          onChange={(e) =>
+                            handleUpdateWire(selectedWire.id, {
+                              bendOffset: Number(e.target.value),
+                            })
+                          }
+                          className="w-full accent-blue-600"
+                        />
+                        <p className="mt-1 text-[10px] text-slate-500">
+                          Tip: drag the round handle on the selected wire directly on the canvas.
+                        </p>
+                      </div>
+
+                      <div>
+                        <label className="mb-1.5 block text-xs font-medium text-slate-700">
+                          Wire Color
+                        </label>
+                        <div className="flex items-center gap-2">
+                          {WIRE_COLOR_OPTIONS.map((cKey) => {
+                            const active = (selectedWire.color ?? 'blue') === cKey;
+                            return (
+                              <button
+                                key={cKey}
+                                type="button"
+                                onClick={() =>
+                                  handleUpdateWire(selectedWire.id, { color: cKey })
+                                }
+                                aria-label={`Set wire color ${WIRE_COLOR_HEX[cKey].label}`}
+                                className={`h-6 w-6 rounded-full border-2 transition-transform ${
+                                  active
+                                    ? 'scale-110 border-slate-900 ring-2 ring-slate-300'
+                                    : 'border-white shadow-sm hover:scale-105'
+                                }`}
+                                style={{ backgroundColor: WIRE_COLOR_HEX[cKey].stroke }}
+                              />
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      <label className="flex cursor-pointer items-center justify-between rounded-lg border border-slate-200 px-3 py-2 text-xs text-slate-800">
+                        <span className="font-medium">Dashed line style</span>
+                        <input
+                          type="checkbox"
+                          checked={Boolean(selectedWire.dashed)}
+                          onChange={(e) =>
+                            handleUpdateWire(selectedWire.id, { dashed: e.target.checked })
+                          }
+                          className="h-3.5 w-3.5 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                        />
+                      </label>
+
+                      <div className="flex items-center justify-between gap-2 border-t border-slate-100 pt-3">
+                        <button
+                          type="button"
+                          onClick={() => handleReverseWire(selectedWire.id)}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                        >
+                          <ArrowLeftRight className="h-3.5 w-3.5" />
+                          Reverse
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteWire(selectedWire.id)}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-red-200 bg-red-50 px-3 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-100"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          Delete Wire
+                        </button>
+                      </div>
+                    </div>
+                  ) : !activeStep ? (
+                    <div className="space-y-4 py-8 text-center">
+                      <div>
+                        <p className="text-xs font-medium text-slate-700">
+                          Click any node, branch step, or custom wire
+                        </p>
+                        <p className="mt-1 text-xs text-slate-500">
+                          Drag nodes by their grip handle to reorder, or pull from a bottom port dot to draw custom wire paths.
+                        </p>
+                      </div>
+
+                      {customConnections.length > 0 && (
+                        <div className="border-t border-slate-100 pt-4 text-left">
+                          <p className="mb-2 text-[11px] font-semibold text-slate-600">
+                            Custom Connections ({customConnections.length})
+                          </p>
+                          <div className="space-y-1.5">
+                            {customConnections.map((conn) => (
+                              <button
+                                key={conn.id}
+                                type="button"
+                                onClick={() => setSelectedWireId(conn.id)}
+                                className="flex w-full items-center justify-between gap-2 rounded-lg border border-slate-200 px-2.5 py-2 text-left text-[11px] hover:border-blue-300 hover:bg-blue-50/50"
+                              >
+                                <span className="truncate font-medium text-slate-800">
+                                  {conn.label ||
+                                    `${nodeLookup[conn.sourceId]?.title ?? 'Step'} → ${nodeLookup[conn.targetId]?.title ?? 'Step'}`}
+                                </span>
+                                <span className="shrink-0 font-mono text-[10px] text-slate-500">
+                                  {WIRE_STYLE_META[conn.style ?? activeWireStyle].shortLabel}
+                                </span>
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
                     </div>
                   ) : (
                     <div className="mt-4 space-y-4">
@@ -1333,6 +3037,50 @@ export const WorkflowBuilderModule: React.FC<WorkflowBuilderModuleProps> = ({
                         />
                       </div>
 
+                      {/* Linked Custom Wires Quick List */}
+                      {(() => {
+                        const related = customConnections.filter(
+                          (c) => c.sourceId === activeStep.id || c.targetId === activeStep.id
+                        );
+                        if (related.length === 0) return null;
+                        return (
+                          <div className="border-t border-slate-100 pt-3">
+                            <p className="mb-2 text-[11px] font-semibold text-slate-600">
+                              Custom Wires ({related.length})
+                            </p>
+                            <div className="space-y-1.5">
+                              {related.map((conn) => {
+                                const isOut = conn.sourceId === activeStep.id;
+                                const peerId = isOut ? conn.targetId : conn.sourceId;
+                                return (
+                                  <button
+                                    key={conn.id}
+                                    type="button"
+                                    onClick={() => {
+                                      setSelectedWireId(conn.id);
+                                      setSelectedRef(null);
+                                    }}
+                                    className="flex w-full items-center justify-between gap-2 rounded-lg border border-slate-200 px-2.5 py-1.5 text-left text-[11px] hover:border-blue-300 hover:bg-blue-50/50"
+                                  >
+                                    <span className="truncate font-medium text-slate-800">
+                                      {isOut ? '→ ' : '← '}
+                                      {conn.label || nodeLookup[peerId]?.title || 'Step'}
+                                    </span>
+                                    <span
+                                      className="h-2.5 w-2.5 shrink-0 rounded-full"
+                                      style={{
+                                        backgroundColor:
+                                          WIRE_COLOR_HEX[conn.color ?? 'blue'].stroke,
+                                      }}
+                                    />
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        );
+                      })()}
+
                       {(selectedRef?.branch || activeWorkflow.steps.length > 1) && (
                         <button
                           type="button"
@@ -1345,8 +3093,11 @@ export const WorkflowBuilderModule: React.FC<WorkflowBuilderModuleProps> = ({
                       )}
                     </div>
                   )}
+                  </motion.div>
+                  </AnimatePresence>
                 </div>
               </div>
+              </MotionConfig>
             </>
           )}
         </div>

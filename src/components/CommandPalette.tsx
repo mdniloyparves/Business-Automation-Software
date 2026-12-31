@@ -12,11 +12,13 @@ import {
   Sparkles,
   TrendingUp,
 } from 'lucide-react';
-import type { CrmLead, DashboardModule, InboxConversation, Invoice, Workflow } from '../types';
+import { computeInvoiceTotal, formatCurrency } from '../data/demoData';
+import type { CrmLead, CurrencyCode, DashboardModule, InboxConversation, Invoice, Workflow } from '../types';
 
 interface CommandPaletteProps {
   open: boolean;
   onClose: () => void;
+  currency?: CurrencyCode;
   workflows: Workflow[];
   leads: CrmLead[];
   conversations: InboxConversation[];
@@ -40,6 +42,7 @@ interface PaletteItem {
 export const CommandPalette: React.FC<CommandPaletteProps> = ({
   open,
   onClose,
+  currency = 'USD',
   workflows,
   leads,
   conversations,
@@ -113,7 +116,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         id: `lead-${lead.id}`,
         group: 'CRM Leads',
         title: `${lead.name} — ${lead.company}`,
-        subtitle: `${lead.stage} · ${lead.score} lead · $${lead.value}`,
+        subtitle: `${lead.stage} · ${lead.score} lead · ${formatCurrency(lead.value, currency)}`,
         icon: TrendingUp,
         action: () => onNavigateModule('crm'),
       });
@@ -135,7 +138,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         id: `inv-${inv.id}`,
         group: 'Invoices',
         title: `${inv.invoiceNumber} — ${inv.clientName}`,
-        subtitle: `${inv.status} · Due ${inv.dueDate}`,
+        subtitle: `${inv.status} · ${formatCurrency(computeInvoiceTotal(inv), currency)} · Due ${inv.dueDate}`,
         icon: ReceiptText,
         action: () => onNavigateModule('billing'),
       });
@@ -143,6 +146,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
 
     return base;
   }, [
+    currency,
     workflows,
     leads,
     conversations,

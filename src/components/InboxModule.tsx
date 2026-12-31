@@ -1,18 +1,26 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Bot,
+  CalendarClock,
+  Check,
+  CheckCircle2,
+  ClipboardCheck,
+  Copy,
   FileText,
   Globe,
   Loader2,
   MessageCircle,
   MessageSquare,
+  RefreshCw,
+  ScrollText,
   Search,
   Send,
   Sparkles,
   User,
 } from 'lucide-react';
 import { EmailTemplateManagerModal } from './EmailTemplateManagerModal';
+import { InboxDailyBriefingModal } from './InboxDailyBriefingModal';
 import { VoiceRecorderButton } from './VoiceRecorderButton';
 import type {
   ChannelType,
@@ -20,6 +28,8 @@ import type {
   CrmLead,
   EmailTemplate,
   InboxConversation,
+  InboxDailyBriefing,
+  InboxThreadSummary,
   LeadScore,
 } from '../types';
 
@@ -65,6 +75,21 @@ function getScoreTextColor(score: LeadScore) {
   return 'text-slate-600';
 }
 
+function getThreadSentimentStyle(sentiment: InboxThreadSummary['sentiment']) {
+  if (sentiment === 'Buying Ready') return 'border-emerald-200 bg-emerald-50 text-emerald-800';
+  if (sentiment === 'Positive') return 'border-blue-200 bg-blue-50 text-blue-700';
+  if (sentiment === 'Frustrated') return 'border-rose-200 bg-rose-50 text-rose-700';
+  return 'border-slate-200 bg-slate-100 text-slate-700';
+}
+
+function getBriefingStorageKey(orgName: string) {
+  return `bas-inbox-daily-briefing-${orgName.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`;
+}
+
+function getAutoBriefStorageKey(orgName: string) {
+  return `bas-inbox-auto-brief-${orgName.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`;
+}
+
 export const InboxModule: React.FC<InboxModuleProps> = ({
   organizationName,
   conversations,
@@ -84,9 +109,112 @@ export const InboxModule: React.FC<InboxModuleProps> = ({
   const [autoReplyEnabled, setAutoReplyEnabled] = useState(true);
   const [tone, setTone] = useState('Warm & Professional');
   const [isGenerating, setIsGenerating] = useState(false);
+  const [isSummarizing, setIsSummarizing] = useState(false);
   const [apiError, setApiError] = useState<string | null>(null);
+  const [summaryNotice, setSummaryNotice] = useState<string | null>(null);
+  const [copiedSummary, setCopiedSummary] = useState(false);
   const [showTemplateModal, setShowTemplateModal] = useState(false);
+  const [showBriefingModal, setShowBriefingModal] = useState(false);
+  const [showMobileSummary, setShowMobileSummary] = useState(false);
+  const [interimTranscript, setInterimTranscript] = useState('');
+  const [dictationMode, setDictationMode] = useState<'auto' | 'gemini'>('auto');
+  const [dailyBriefing, setDailyBriefing] = useState<InboxDailyBriefing | null>(() => {
+    try {
+      const raw = window.localStorage.getItem(getBriefingStorageKey(organizationName));
+      return raw ? (JSON.parse(raw) as InboxDailyBriefing) : null;
+    } catch {
+      return null;
+    }
+  });
+  const [autoBriefEnabled, setAutoBriefEnabled] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem(getAutoBriefStorageKey(organizationName)) === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const autoBriefRanRef = useRef(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
+
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const hasTodaysBriefing = Boolean(dailyBriefing && dailyBriefing.generatedDate === todayIso);
+
+  const handleSaveDailyBriefing = useCallback(
+    (briefing: InboxDailyBriefing) => {
+      setDailyBriefing(briefing);
+      try {
+        window.localStorage.setItem(
+          getBriefingStorageKey(organizationName),
+          JSON.stringify(briefing)
+        );
+      } catch {
+        // Ignore storage quota issues
+      }
+    },
+    [organizationName]
+  );
+
+  const handleToggleAutoBrief = useCallback(
+    (enabled: boolean) => {
+      setAutoBriefEnabled(enabled);
+      try {
+        window.localStorage.setItem(getAutoBriefStorageKey(organizationName), String(enabled));
+      } catch {
+        // Ignore storage errors
+      }
+    },
+    [organizationName]
+  );
+
+  // Optional once-per-day automated daily briefing when Inbox opens
+  useEffect(() => {
+    if (!autoBriefEnabled || hasTodaysBriefing || autoBriefRanRef.current) return;
+    if (conversations.length === 0) return;
+    autoBriefRanRef.current = true;
+
+    let cancelled = false;
+    const runAutoBrief = async () => {
+      try {
+        const response = await fetch('/api/ai/inbox-daily-briefing', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            organizationName,
+            channelScope: 'All',
+            focusNote: 'Automated daily morning digest.',
+            conversations: conversations.slice(0, 20).map((c) => ({
+              id: c.id,
+              customerName: c.customerName,
+              company: c.company,
+              channel: c.channel,
+              leadScore: c.leadScore,
+              unread: c.unread,
+              lastMessageTime: c.lastMessageTime,
+              suggestedAction: c.suggestedAction,
+              messages: c.messages.slice(-6).map((m) => ({
+                sender: m.sender,
+                text: m.text,
+              })),
+            })),
+          }),
+        });
+        if (!response.ok || cancelled) return;
+        const data = (await response.json()) as InboxDailyBriefing;
+        if (cancelled) return;
+        handleSaveDailyBriefing(data);
+        onLogAiActivity(
+          'Auto-generated daily inbox briefing',
+          `Digest ready across ${data.conversationCount} omnichannel conversations.`
+        );
+      } catch {
+        // Keep silent on background auto-brief; manual button surfaces any errors clearly.
+      }
+    };
+    void runAutoBrief();
+    return () => {
+      cancelled = true;
+    };
+  }, [autoBriefEnabled, hasTodaysBriefing, conversations, organizationName, handleSaveDailyBriefing, onLogAiActivity]);
 
   const filteredConversations = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -239,6 +367,139 @@ export const InboxModule: React.FC<InboxModuleProps> = ({
     await requestGeminiReply(activeConversation, activeConversation.messages);
   };
 
+  const handleSummarizeConversation = async () => {
+    if (!activeConversation || activeConversation.messages.length === 0) return;
+    setIsSummarizing(true);
+    setApiError(null);
+    setSummaryNotice(null);
+    try {
+      const response = await fetch('/api/ai/inbox-thread-summary', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          organizationName,
+          conversation: {
+            customerName: activeConversation.customerName,
+            company: activeConversation.company,
+            channel: activeConversation.channel,
+            leadScore: activeConversation.leadScore,
+            messages: activeConversation.messages.map((m) => ({
+              sender: m.sender,
+              text: m.text,
+              timestamp: m.timestamp,
+            })),
+          },
+          linkedLead: linkedLead
+            ? {
+                name: linkedLead.name,
+                stage: linkedLead.stage,
+                value: linkedLead.value,
+                score: linkedLead.score,
+              }
+            : null,
+        }),
+      });
+      const data = await response.json();
+      if (!response.ok) {
+        throw new Error(data.error || `Server error (${response.status})`);
+      }
+
+      const aiSummary = data as InboxThreadSummary;
+      onUpdateConversation({
+        ...activeConversation,
+        aiSummary,
+      });
+      setShowMobileSummary(true);
+      setSummaryNotice('Interaction summary updated.');
+      window.setTimeout(() => setSummaryNotice(null), 2600);
+      onLogAiActivity(
+        `Gemini AI summarized ${activeConversation.channel} thread`,
+        `Created handoff brief for ${activeConversation.customerName} (${aiSummary.sentiment} · ${aiSummary.intent}).`
+      );
+    } catch (err) {
+      setApiError(err instanceof Error ? err.message : 'Unable to summarize conversation.');
+    } finally {
+      setIsSummarizing(false);
+    }
+  };
+
+  const handleToggleSummaryAction = (actionIndex: number) => {
+    if (!activeConversation?.aiSummary) return;
+    const updatedSteps = activeConversation.aiSummary.nextSteps.map((step, idx) =>
+      idx === actionIndex ? { ...step, completed: !step.completed } : step
+    );
+    onUpdateConversation({
+      ...activeConversation,
+      aiSummary: {
+        ...activeConversation.aiSummary,
+        nextSteps: updatedSteps,
+      },
+    });
+  };
+
+  const handleCopyThreadSummary = async () => {
+    if (!activeConversation?.aiSummary) return;
+    const s = activeConversation.aiSummary;
+    const lines = [
+      `Interaction Summary — ${activeConversation.customerName} (${activeConversation.company})`,
+      `Channel: ${activeConversation.channel} · Sentiment: ${s.sentiment} · Intent: ${s.intent}`,
+      `Recommended Lead Score: ${s.recommendedLeadScore}`,
+      '',
+      s.summary,
+      ...(s.keyPoints.length > 0
+        ? ['', 'Key Points:', ...s.keyPoints.map((k) => `- ${k}`)]
+        : []),
+      ...(s.openQuestions.length > 0
+        ? ['', 'Open Questions:', ...s.openQuestions.map((q) => `- ${q}`)]
+        : []),
+      ...(s.nextSteps.length > 0
+        ? [
+            '',
+            'Next Steps:',
+            ...s.nextSteps.map(
+              (n) => `- [${n.completed ? 'x' : ' '}] (${n.priority}) ${n.title}: ${n.detail}`
+            ),
+          ]
+        : []),
+    ];
+    try {
+      await navigator.clipboard.writeText(lines.join('\n'));
+      setCopiedSummary(true);
+      window.setTimeout(() => setCopiedSummary(false), 2000);
+    } catch {
+      setApiError('Could not copy summary to clipboard.');
+    }
+  };
+
+  const handleInsertReplyOpener = () => {
+    if (!activeConversation?.aiSummary?.suggestedReplyOpener) return;
+    setComposerRole('agent');
+    setComposerText(activeConversation.aiSummary.suggestedReplyOpener);
+    setSummaryNotice('Inserted opener into reply box.');
+    window.setTimeout(() => setSummaryNotice(null), 2200);
+  };
+
+  const handleApplyRecommendedScore = () => {
+    if (!activeConversation?.aiSummary) return;
+    const nextScore = activeConversation.aiSummary.recommendedLeadScore;
+    onUpdateConversation({
+      ...activeConversation,
+      leadScore: nextScore,
+    });
+    onSyncLeadScore(
+      activeConversation.linkedLeadId,
+      nextScore,
+      `Synced from AI thread summary (${activeConversation.aiSummary.intent})`
+    );
+    setSummaryNotice(`Updated lead score to ${nextScore}.`);
+    window.setTimeout(() => setSummaryNotice(null), 2200);
+  };
+
+  const activeSummary = activeConversation?.aiSummary ?? null;
+  const completedStepsCount = activeSummary
+    ? activeSummary.nextSteps.filter((s) => s.completed).length
+    : 0;
+
   return (
     <div className="space-y-4">
       {/* Top Bar Controls */}
@@ -291,8 +552,47 @@ export const InboxModule: React.FC<InboxModuleProps> = ({
             <Bot className="h-3.5 w-3.5" />
             Auto-Reply: {autoReplyEnabled ? 'On' : 'Off'}
           </button>
+
+          <button
+            type="button"
+            onClick={() => setShowBriefingModal(true)}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-blue-700 whitespace-nowrap"
+          >
+            <CalendarClock className="h-3.5 w-3.5 text-emerald-400" />
+            Daily Briefing
+            {hasTodaysBriefing && (
+              <span
+                className="h-1.5 w-1.5 rounded-full bg-emerald-400"
+                title={`Today's briefing ready (${dailyBriefing?.generatedAt})`}
+              />
+            )}
+          </button>
         </div>
       </div>
+
+      {/* Compact Daily Briefing Banner when today's digest is ready */}
+      {hasTodaysBriefing && dailyBriefing && (
+        <div className="flex flex-col items-start justify-between gap-2 rounded-xl border border-blue-200 bg-blue-50/60 px-4 py-2.5 sm:flex-row sm:items-center">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <Sparkles className="h-4 w-4 shrink-0 text-blue-600" />
+            <div className="min-w-0">
+              <p className="truncate text-xs font-semibold text-slate-900">
+                Today’s Briefing: {dailyBriefing.headline}
+              </p>
+              <p className="truncate text-[11px] text-slate-600">
+                {dailyBriefing.overallSentiment} sentiment · {dailyBriefing.priorityThreads.length} priority thread{dailyBriefing.priorityThreads.length === 1 ? '' : 's'} · Saved at {dailyBriefing.generatedAt}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowBriefingModal(true)}
+            className="shrink-0 rounded-lg border border-blue-200 bg-white px-3 py-1 text-[11px] font-semibold text-blue-700 hover:bg-blue-50 whitespace-nowrap"
+          >
+            Open Digest
+          </button>
+        </div>
+      )}
 
       {/* Main 3-Pane Inbox Workspace */}
       <div className="grid min-h-[600px] grid-cols-1 overflow-hidden rounded-xl border border-slate-200 bg-white lg:grid-cols-12">
@@ -366,6 +666,15 @@ export const InboxModule: React.FC<InboxModuleProps> = ({
                         {conv.leadScore}
                       </span>
                     </div>
+
+                    {conv.aiSummary && (
+                      <div className="mt-1.5 flex items-center gap-1 text-[10px] font-medium text-blue-700">
+                        <ScrollText className="h-3 w-3 shrink-0" />
+                        <span className="truncate">
+                          Brief: {conv.aiSummary.sentiment} · {conv.aiSummary.nextSteps.filter((s) => s.completed).length}/{conv.aiSummary.nextSteps.length} steps
+                        </span>
+                      </div>
+                    )}
                   </button>
                 );
               })
@@ -396,7 +705,20 @@ export const InboxModule: React.FC<InboxModuleProps> = ({
                   </p>
                 </div>
 
-                <div className="flex items-center gap-2 shrink-0">
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    disabled={isSummarizing}
+                    onClick={handleSummarizeConversation}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700 disabled:opacity-60 whitespace-nowrap"
+                  >
+                    {isSummarizing ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin text-blue-600" />
+                    ) : (
+                      <ScrollText className="h-3.5 w-3.5 text-blue-600" />
+                    )}
+                    {activeSummary ? 'Refresh Summary' : 'Summarize'}
+                  </button>
                   <button
                     type="button"
                     onClick={() => setShowTemplateModal(true)}
@@ -420,6 +742,39 @@ export const InboxModule: React.FC<InboxModuleProps> = ({
                   </button>
                 </div>
               </div>
+
+              {/* Compact Summary Drawer Toggle for < xl screens */}
+              {activeSummary && (
+                <div className="border-b border-blue-100 bg-blue-50/45 px-5 py-2.5 xl:hidden">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-800">
+                      <ScrollText className="h-3.5 w-3.5 text-blue-600" />
+                      AI Summary · {activeSummary.sentiment}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setShowMobileSummary((v) => !v)}
+                      className="text-[11px] font-semibold text-blue-700 hover:underline"
+                    >
+                      {showMobileSummary ? 'Hide' : 'View Brief'}
+                    </button>
+                  </div>
+                  {showMobileSummary && (
+                    <div className="mt-2 space-y-2 text-xs text-slate-700">
+                      <p className="leading-relaxed">{activeSummary.summary}</p>
+                      {activeSummary.suggestedReplyOpener && (
+                        <button
+                          type="button"
+                          onClick={handleInsertReplyOpener}
+                          className="rounded-md border border-blue-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-blue-700"
+                        >
+                          Insert Suggested Opener
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
 
               {/* Message Stream */}
               <div className="flex-1 space-y-4 overflow-y-auto bg-slate-50/70 p-5 max-h-[410px]">
@@ -554,9 +909,18 @@ export const InboxModule: React.FC<InboxModuleProps> = ({
                   </div>
                 )}
 
+                {interimTranscript && (
+                  <div className="mb-2 flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 py-1.5 text-xs text-emerald-900">
+                    <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-emerald-600" aria-hidden="true" />
+                    <span className="font-semibold text-emerald-700 whitespace-nowrap">Listening:</span>
+                    <span className="truncate italic">{interimTranscript}</span>
+                  </div>
+                )}
+
                 <form
                   onSubmit={(e) => {
                     e.preventDefault();
+                    setInterimTranscript('');
                     void handleSendMessage();
                   }}
                   className="flex items-center gap-2"
@@ -574,19 +938,29 @@ export const InboxModule: React.FC<InboxModuleProps> = ({
                   />
                   <VoiceRecorderButton
                     variant="compact"
+                    mode={dictationMode}
                     disabled={isGenerating}
                     contextHint={
                       composerRole === 'customer'
                         ? `customer chat message from ${activeConversation.customerName} on ${activeConversation.channel}`
                         : `agent reply to ${activeConversation.customerName} on ${activeConversation.channel}`
                     }
-                    title="Record voice message and transcribe with Gemini AI"
-                    onError={(msg) => setApiError(msg)}
+                    title="Hands-free voice dictation"
+                    onInterimTranscript={(text) => setInterimTranscript(text)}
+                    onError={(msg) => {
+                      setApiError(msg);
+                      if (msg) setInterimTranscript('');
+                    }}
                     onTranscript={(transcript) => {
-                      setComposerText((prev) => (prev.trim() ? `${prev.trim()} ${transcript}` : transcript));
+                      setComposerText((prev) =>
+                        prev.trim() ? `${prev.trim()} ${transcript}` : transcript
+                      );
+                      setInterimTranscript('');
                       onLogAiActivity(
-                        'Gemini AI transcribed voice message',
-                        `Converted voice clip to text in ${activeConversation.channel} thread with ${activeConversation.customerName}.`
+                        dictationMode === 'gemini'
+                          ? 'Gemini AI transcribed voice message'
+                          : 'Dictated inbox message via voice',
+                        `Converted speech to text in ${activeConversation.channel} thread with ${activeConversation.customerName}.`
                       );
                     }}
                   />
@@ -599,13 +973,24 @@ export const InboxModule: React.FC<InboxModuleProps> = ({
                     Send
                   </button>
                 </form>
+
+                <div className="mt-2 flex items-center justify-end gap-2 text-[11px] text-slate-500">
+                  <span>Voice engine:</span>
+                  <button
+                    type="button"
+                    onClick={() => setDictationMode((m) => (m === 'auto' ? 'gemini' : 'auto'))}
+                    className="font-semibold text-slate-700 underline decoration-slate-300 underline-offset-2 hover:text-blue-700"
+                  >
+                    {dictationMode === 'auto' ? 'Live Web Speech (auto fallback)' : 'Gemini AI Audio'}
+                  </button>
+                </div>
               </div>
             </>
           )}
         </div>
 
         {/* Right Context Sidebar */}
-        <div className="hidden border-l border-slate-200 bg-slate-50/40 p-5 xl:col-span-3 xl:block">
+        <div className="hidden max-h-[640px] overflow-y-auto border-l border-slate-200 bg-slate-50/40 p-5 xl:col-span-3 xl:block">
           {activeConversation ? (
             <div className="space-y-5">
               <div>
@@ -615,6 +1000,201 @@ export const InboxModule: React.FC<InboxModuleProps> = ({
                 </h3>
                 <p className="text-xs text-slate-600">{activeConversation.company}</p>
                 <p className="mt-1 text-xs text-slate-500">{activeConversation.email}</p>
+              </div>
+
+              {/* AI Interaction Summary Card */}
+              <div className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-sm space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-slate-900">
+                    <ScrollText className="h-3.5 w-3.5 text-blue-600" />
+                    Interaction Summary
+                  </span>
+                  <div className="flex items-center gap-1">
+                    {activeSummary && (
+                      <button
+                        type="button"
+                        onClick={handleCopyThreadSummary}
+                        className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                        title="Copy interaction summary"
+                        aria-label="Copy interaction summary"
+                      >
+                        {copiedSummary ? (
+                          <ClipboardCheck className="h-3.5 w-3.5 text-emerald-600" />
+                        ) : (
+                          <Copy className="h-3.5 w-3.5" />
+                        )}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={isSummarizing}
+                      onClick={handleSummarizeConversation}
+                      className="rounded p-1 text-slate-400 hover:bg-blue-50 hover:text-blue-700 disabled:opacity-40"
+                      title={activeSummary ? 'Refresh summary' : 'Generate summary'}
+                      aria-label={activeSummary ? 'Refresh summary' : 'Generate summary'}
+                    >
+                      {isSummarizing ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin text-blue-600" />
+                      ) : (
+                        <RefreshCw className="h-3.5 w-3.5" />
+                      )}
+                    </button>
+                  </div>
+                </div>
+
+                {summaryNotice && (
+                  <p className="rounded-md bg-emerald-50 px-2 py-1 text-[10px] font-medium text-emerald-800">
+                    {summaryNotice}
+                  </p>
+                )}
+
+                {!activeSummary ? (
+                  <div className="space-y-2.5 text-center py-2">
+                    <p className="text-[11px] text-slate-500">
+                      Summarize this thread into key points, open questions, and a handoff checklist.
+                    </p>
+                    <button
+                      type="button"
+                      disabled={isSummarizing}
+                      onClick={handleSummarizeConversation}
+                      className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
+                    >
+                      {isSummarizing ? (
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                      ) : (
+                        <Sparkles className="h-3 w-3" />
+                      )}
+                      {isSummarizing ? 'Summarizing...' : 'Summarize Thread'}
+                    </button>
+                  </div>
+                ) : (
+                  <div className="space-y-3 text-xs">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span
+                        className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold ${getThreadSentimentStyle(activeSummary.sentiment)}`}
+                      >
+                        {activeSummary.sentiment}
+                      </span>
+                      <span className="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] font-medium text-slate-700">
+                        {activeSummary.intent}
+                      </span>
+                    </div>
+
+                    <p className="text-[11px] leading-relaxed text-slate-700">
+                      {activeSummary.summary}
+                    </p>
+
+                    {activeSummary.keyPoints.length > 0 && (
+                      <div>
+                        <p className="mb-1 text-[10px] font-bold uppercase tracking-wide text-slate-500">
+                          Key Takeaways
+                        </p>
+                        <ul className="space-y-1 text-[11px] text-slate-700">
+                          {activeSummary.keyPoints.map((pt, idx) => (
+                            <li key={idx} className="flex items-start gap-1.5">
+                              <span className="mt-1.5 h-1 w-1 shrink-0 rounded-full bg-blue-500" />
+                              <span>{pt}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+
+                    {activeSummary.openQuestions.length > 0 && (
+                      <div>
+                        <p className="mb-1 text-[10px] font-bold uppercase tracking-wide text-amber-700">
+                          Open Questions
+                        </p>
+                        <ul className="space-y-1 text-[11px] text-slate-700">
+                          {activeSummary.openQuestions.map((q, idx) => (
+                            <li key={idx} className="flex items-start gap-1.5">
+                              <span className="mt-1.5 h-1 w-1 shrink-0 rounded-full bg-amber-500" />
+                              <span>{q}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+
+                    {activeSummary.nextSteps.length > 0 && (
+                      <div>
+                        <div className="mb-1.5 flex items-center justify-between">
+                          <p className="text-[10px] font-bold uppercase tracking-wide text-slate-500">
+                            Next Steps
+                          </p>
+                          <span className="font-mono text-[10px] text-slate-500 tabular-nums">
+                            {completedStepsCount}/{activeSummary.nextSteps.length} done
+                          </span>
+                        </div>
+                        <div className="space-y-1.5">
+                          {activeSummary.nextSteps.map((step, idx) => (
+                            <button
+                              key={idx}
+                              type="button"
+                              onClick={() => handleToggleSummaryAction(idx)}
+                              className={`flex w-full items-start gap-2 rounded-lg border p-2 text-left transition-colors ${
+                                step.completed
+                                  ? 'border-emerald-200 bg-emerald-50/45'
+                                  : 'border-slate-200 bg-slate-50/60 hover:border-blue-300'
+                              }`}
+                            >
+                              <span
+                                className={`mt-0.5 flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded border ${
+                                  step.completed
+                                    ? 'border-emerald-600 bg-emerald-600 text-white'
+                                    : 'border-slate-300 bg-white'
+                                }`}
+                              >
+                                {step.completed && <Check className="h-2.5 w-2.5" />}
+                              </span>
+                              <span className="min-w-0 flex-1">
+                                <span
+                                  className={`block text-[11px] font-semibold leading-tight ${
+                                    step.completed ? 'line-through text-slate-400' : 'text-slate-900'
+                                  }`}
+                                >
+                                  {step.title}
+                                </span>
+                                {step.detail && (
+                                  <span className="mt-0.5 block text-[10px] leading-snug text-slate-500">
+                                    {step.detail}
+                                  </span>
+                                )}
+                              </span>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="flex flex-wrap gap-1.5 border-t border-slate-100 pt-2.5">
+                      {activeSummary.suggestedReplyOpener && (
+                        <button
+                          type="button"
+                          onClick={handleInsertReplyOpener}
+                          className="inline-flex flex-1 items-center justify-center gap-1 rounded-md border border-blue-200 bg-blue-50 px-2 py-1.5 text-[10px] font-semibold text-blue-700 hover:bg-blue-100 whitespace-nowrap"
+                        >
+                          <Sparkles className="h-3 w-3" />
+                          Insert Opener
+                        </button>
+                      )}
+                      {activeSummary.recommendedLeadScore !== activeConversation.leadScore && (
+                        <button
+                          type="button"
+                          onClick={handleApplyRecommendedScore}
+                          className="inline-flex items-center justify-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 py-1.5 text-[10px] font-semibold text-emerald-700 hover:bg-emerald-100 whitespace-nowrap"
+                        >
+                          <CheckCircle2 className="h-3 w-3" />
+                          Set {activeSummary.recommendedLeadScore}
+                        </button>
+                      )}
+                    </div>
+
+                    <p className="text-[10px] text-slate-400">
+                      Updated at {activeSummary.generatedAt}
+                    </p>
+                  </div>
+                )}
               </div>
 
               <div className="border-t border-slate-200 pt-4">
@@ -648,10 +1228,6 @@ export const InboxModule: React.FC<InboxModuleProps> = ({
                       {activeConversation.messages.length}
                     </dd>
                   </div>
-                  <div className="flex justify-between">
-                    <dt className="text-slate-500">Engine</dt>
-                    <dd className="font-mono text-blue-700">gemini-2.5-flash</dd>
-                  </div>
                 </dl>
               </div>
             </div>
@@ -660,6 +1236,29 @@ export const InboxModule: React.FC<InboxModuleProps> = ({
           )}
         </div>
       </div>
+
+      {showBriefingModal && (
+        <InboxDailyBriefingModal
+          organizationName={organizationName}
+          conversations={conversations}
+          activeChannelFilter={channelFilter}
+          briefing={dailyBriefing}
+          autoBriefEnabled={autoBriefEnabled}
+          onToggleAutoBrief={handleToggleAutoBrief}
+          onSaveBriefing={handleSaveDailyBriefing}
+          onOpenConversation={(convId) => {
+            const target = conversations.find((c) => c.id === convId);
+            setSelectedId(convId);
+            setChannelFilter('All');
+            setApiError(null);
+            if (target?.unread) {
+              onUpdateConversation({ ...target, unread: false });
+            }
+          }}
+          onLogAiActivity={onLogAiActivity}
+          onClose={() => setShowBriefingModal(false)}
+        />
+      )}
 
       {showTemplateModal && onSaveEmailTemplate && onDeleteEmailTemplate && (
         <EmailTemplateManagerModal

@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   Database,
   Download,
+  Globe,
   MessageSquareMore,
   PlugZap,
   Plus,
@@ -15,7 +16,12 @@ import {
   Webhook,
   X,
 } from 'lucide-react';
-import { PRICING_PLANS } from '../data/demoData';
+import {
+  CURRENCY_OPTIONS,
+  PRICING_PLANS,
+  formatCurrency,
+  getCurrencyConfig,
+} from '../data/demoData';
 import {
   ChatWidgetGenerator,
   type WidgetCaptureResult,
@@ -23,6 +29,7 @@ import {
 } from './ChatWidgetGenerator';
 import type {
   ChatWidgetConfig,
+  CurrencyCode,
   DashboardModule,
   IntegrationItem,
   LeadScore,
@@ -35,6 +42,8 @@ import type {
 interface SettingsModuleProps {
   organization: Organization;
   selectedPlanId: SubscriptionPlanId;
+  currency: CurrencyCode;
+  onChangeCurrency: (currency: CurrencyCode) => void;
   usageCounts: {
     contacts: number;
     runsThisMonth: number;
@@ -71,6 +80,8 @@ interface SettingsModuleProps {
 export const SettingsModule: React.FC<SettingsModuleProps> = ({
   organization,
   selectedPlanId,
+  currency,
+  onChangeCurrency,
   usageCounts,
   teamMembers,
   integrations,
@@ -327,9 +338,84 @@ export const SettingsModule: React.FC<SettingsModuleProps> = ({
                       {active && <Check className="h-4 w-4 text-blue-600" />}
                     </div>
                     <p className="mt-1 font-mono text-xs text-slate-700 tabular-nums">
-                      ${plan.monthlyPrice}/mo · {plan.contactsLimit}
+                      {formatCurrency(plan.monthlyPrice, currency)}/mo · {plan.contactsLimit}
                     </p>
                     <p className="mt-0.5 text-[11px] text-slate-500">{plan.runsLimit}</p>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+
+          {/* Currency & Localization */}
+          <section className="rounded-xl border border-slate-200 bg-white p-6">
+            <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
+              <div className="min-w-0">
+                <h2 className="flex items-center gap-2 font-display text-base font-semibold text-slate-900">
+                  <Globe className="h-4 w-4 text-blue-600" />
+                  Display Currency
+                </h2>
+                <p className="mt-0.5 text-xs text-slate-500">
+                  Dynamically convert all invoice totals, CRM pipeline values, charts, and exports between USD, EUR, GBP, and CAD.
+                </p>
+              </div>
+
+              <div className="flex shrink-0 flex-col items-start gap-1.5 sm:items-end">
+                <label htmlFor="workspace-currency-select" className="text-[11px] font-semibold text-slate-700">
+                  Active Currency
+                </label>
+                <select
+                  id="workspace-currency-select"
+                  value={currency}
+                  onChange={(e) => {
+                    const next = e.target.value as CurrencyCode;
+                    onChangeCurrency(next);
+                    const meta = getCurrencyConfig(next);
+                    notify(
+                      `Currency updated to ${meta.code} (${meta.symbol}). All invoices and CRM values converted.`
+                    );
+                  }}
+                  className="min-w-[230px] rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-900 transition-colors focus:border-blue-500 focus:bg-white focus:outline-none"
+                >
+                  {CURRENCY_OPTIONS.map((opt) => (
+                    <option key={opt.code} value={opt.code}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div className="mt-4 grid grid-cols-2 gap-3 border-t border-slate-100 pt-4 sm:grid-cols-4">
+              {CURRENCY_OPTIONS.map((opt) => {
+                const isSelected = opt.code === currency;
+                return (
+                  <button
+                    key={opt.code}
+                    type="button"
+                    onClick={() => {
+                      if (opt.code === currency) return;
+                      onChangeCurrency(opt.code);
+                      notify(
+                        `Currency updated to ${opt.code} (${opt.symbol}). All invoices and CRM values converted.`
+                      );
+                    }}
+                    className={`rounded-lg border px-3 py-2.5 text-left transition-colors ${
+                      isSelected
+                        ? 'border-blue-600 bg-blue-50/60'
+                        : 'border-slate-200 bg-slate-50/50 hover:border-slate-300'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="font-mono text-xs font-bold text-slate-900">
+                        {opt.code}
+                      </span>
+                      {isSelected && <Check className="h-3.5 w-3.5 text-blue-600" />}
+                    </div>
+                    <p className="mt-0.5 font-mono text-[11px] text-slate-600 tabular-nums">
+                      $1 USD = {opt.symbol}
+                      {opt.rateFromUsd.toFixed(2)}
+                    </p>
                   </button>
                 );
               })}

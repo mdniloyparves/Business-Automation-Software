@@ -12,9 +12,16 @@ import {
   X,
 } from 'lucide-react';
 import { computeInvoiceTotal, formatCurrency } from '../data/demoData';
+import {
+  convertFromUsd,
+  convertToUsd,
+  getCurrencyConfig,
+  roundCurrencyInput,
+} from '../utils/currency';
 import type {
   Appointment,
   AppointmentStatus,
+  CurrencyCode,
   Invoice,
   InvoiceLineItem,
   InvoiceStatus,
@@ -23,6 +30,7 @@ import type {
 interface BillingBookingsModuleProps {
   organizationName?: string;
   organizationEmail?: string;
+  currency?: CurrencyCode;
   invoices: Invoice[];
   appointments: Appointment[];
   onAddInvoice: (invoice: Invoice) => void;
@@ -43,6 +51,7 @@ function getInvoiceStatusClass(status: InvoiceStatus) {
 export const BillingBookingsModule: React.FC<BillingBookingsModuleProps> = ({
   organizationName = 'Business Automation Software',
   organizationEmail = 'billing@apexgrowth.co',
+  currency = 'USD',
   invoices,
   appointments,
   onAddInvoice,
@@ -53,6 +62,7 @@ export const BillingBookingsModule: React.FC<BillingBookingsModuleProps> = ({
   onSendBookingReminder,
   onUpdateAppointmentStatus,
 }) => {
+  const currencyMeta = getCurrencyConfig(currency);
   const [activeTab, setActiveTab] = useState<'invoices' | 'appointments'>('invoices');
   const [statusFilter, setStatusFilter] = useState<'All' | InvoiceStatus>('All');
   const [showInvoiceModal, setShowInvoiceModal] = useState(false);
@@ -233,19 +243,19 @@ export const BillingBookingsModule: React.FC<BillingBookingsModuleProps> = ({
             <div className="rounded-xl border border-slate-200 bg-white p-5">
               <p className="text-xs font-medium text-slate-500">Collected (Paid)</p>
               <p className="mt-2 font-mono text-2xl font-semibold text-emerald-700 tabular-nums">
-                {formatCurrency(totals.paid)}
+                {formatCurrency(totals.paid, currency)}
               </p>
             </div>
             <div className="rounded-xl border border-slate-200 bg-white p-5">
               <p className="text-xs font-medium text-slate-500">Awaiting Payment (Pending)</p>
               <p className="mt-2 font-mono text-2xl font-semibold text-amber-700 tabular-nums">
-                {formatCurrency(totals.pending)}
+                {formatCurrency(totals.pending, currency)}
               </p>
             </div>
             <div className="rounded-xl border border-slate-200 bg-white p-5">
               <p className="text-xs font-medium text-slate-500">Past Due (Overdue)</p>
               <p className="mt-2 font-mono text-2xl font-semibold text-rose-700 tabular-nums">
-                {formatCurrency(totals.overdue)}
+                {formatCurrency(totals.overdue, currency)}
               </p>
             </div>
           </div>
@@ -285,7 +295,7 @@ export const BillingBookingsModule: React.FC<BillingBookingsModuleProps> = ({
                       <th className="px-4 py-3 font-medium">Client</th>
                       <th className="px-4 py-3 font-medium">Due Date</th>
                       <th className="px-4 py-3 font-medium">Status</th>
-                      <th className="px-4 py-3 text-right font-medium">Total (incl. tax)</th>
+                      <th className="px-4 py-3 text-right font-medium">Total ({currencyMeta.code})</th>
                       <th className="px-6 py-3 text-right font-medium">Actions</th>
                     </tr>
                   </thead>
@@ -317,7 +327,7 @@ export const BillingBookingsModule: React.FC<BillingBookingsModuleProps> = ({
                           </span>
                         </td>
                         <td className="px-4 py-3.5 text-right font-mono font-semibold text-slate-900 tabular-nums">
-                          {formatCurrency(computeInvoiceTotal(inv))}
+                          {formatCurrency(computeInvoiceTotal(inv), currency)}
                         </td>
                         <td className="px-6 py-3.5">
                           <div className="flex items-center justify-end gap-2">
@@ -550,6 +560,12 @@ export const BillingBookingsModule: React.FC<BillingBookingsModuleProps> = ({
                 </button>
               </div>
               <div className="space-y-2">
+                <div className="grid grid-cols-12 gap-2 px-1 text-[11px] font-medium text-slate-500">
+                  <span className="col-span-6">Description</span>
+                  <span className="col-span-2">Qty</span>
+                  <span className="col-span-3">Rate ({currencyMeta.code})</span>
+                  <span className="col-span-1" />
+                </div>
                 {invItems.map((item, idx) => (
                   <div key={item.id} className="grid grid-cols-12 gap-2 items-center">
                     <input
@@ -582,14 +598,16 @@ export const BillingBookingsModule: React.FC<BillingBookingsModuleProps> = ({
                       type="number"
                       min={0}
                       step="0.01"
-                      value={item.unitPrice}
-                      onChange={(e) =>
+                      value={roundCurrencyInput(convertFromUsd(item.unitPrice, currency))}
+                      onChange={(e) => {
+                        const localVal = Math.max(0, Number(e.target.value) || 0);
+                        const usdVal = convertToUsd(localVal, currency);
                         setInvItems((prev) =>
                           prev.map((row, i) =>
-                            i === idx ? { ...row, unitPrice: Math.max(0, Number(e.target.value) || 0) } : row
+                            i === idx ? { ...row, unitPrice: usdVal } : row
                           )
-                        )
-                      }
+                        );
+                      }}
                       className="col-span-3 rounded-lg border border-slate-200 px-2.5 py-2 font-mono text-xs tabular-nums focus:border-blue-500 focus:outline-none"
                     />
                     <button
@@ -624,19 +642,19 @@ export const BillingBookingsModule: React.FC<BillingBookingsModuleProps> = ({
                 <p className="text-slate-500">
                   Subtotal:{' '}
                   <span className="font-mono font-medium text-slate-900 tabular-nums">
-                    {formatCurrency(modalSubtotal)}
+                    {formatCurrency(modalSubtotal, currency)}
                   </span>
                 </p>
                 <p className="text-slate-500">
                   Tax ({invTaxRate}%):{' '}
                   <span className="font-mono font-medium text-slate-900 tabular-nums">
-                    {formatCurrency(modalTotal - modalSubtotal)}
+                    {formatCurrency(modalTotal - modalSubtotal, currency)}
                   </span>
                 </p>
                 <p className="text-sm font-bold text-slate-900">
-                  Total:{' '}
+                  Total ({currencyMeta.code}):{' '}
                   <span className="font-mono text-blue-700 tabular-nums">
-                    {formatCurrency(modalTotal)}
+                    {formatCurrency(modalTotal, currency)}
                   </span>
                 </p>
               </div>
@@ -869,10 +887,10 @@ export const BillingBookingsModule: React.FC<BillingBookingsModuleProps> = ({
                           {item.quantity}
                         </td>
                         <td className="px-3 py-3 text-right font-mono text-slate-600 tabular-nums">
-                          {formatCurrency(item.unitPrice)}
+                          {formatCurrency(item.unitPrice, currency)}
                         </td>
                         <td className="px-4 py-3 text-right font-mono font-semibold text-slate-900 tabular-nums">
-                          {formatCurrency(item.quantity * item.unitPrice)}
+                          {formatCurrency(item.quantity * item.unitPrice, currency)}
                         </td>
                       </tr>
                     ))}
@@ -884,16 +902,16 @@ export const BillingBookingsModule: React.FC<BillingBookingsModuleProps> = ({
                 <div className="w-60 space-y-1.5 text-xs">
                   <div className="flex justify-between text-slate-600">
                     <span>Subtotal</span>
-                    <span className="font-mono tabular-nums">{formatCurrency(subtotal)}</span>
+                    <span className="font-mono tabular-nums">{formatCurrency(subtotal, currency)}</span>
                   </div>
                   <div className="flex justify-between text-slate-600">
                     <span>Tax ({previewInvoice.taxRate}%)</span>
-                    <span className="font-mono tabular-nums">{formatCurrency(taxAmount)}</span>
+                    <span className="font-mono tabular-nums">{formatCurrency(taxAmount, currency)}</span>
                   </div>
                   <div className="flex justify-between border-t border-slate-200 pt-2 text-sm font-bold text-slate-900">
-                    <span>Total Due</span>
+                    <span>Total Due ({currencyMeta.code})</span>
                     <span className="font-mono text-blue-700 tabular-nums">
-                      {formatCurrency(total)}
+                      {formatCurrency(total, currency)}
                     </span>
                   </div>
                 </div>

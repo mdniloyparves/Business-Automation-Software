@@ -2,8 +2,11 @@ import {
   DEMO_CHART_SERIES,
   EMPTY_CHART_SERIES,
   computeInvoiceTotal,
+  convertFromUsd,
   formatCurrency,
+  getCurrencyConfig,
 } from '../data/demoData';
+import { roundCurrencyInput } from './currency';
 import {
   buildCsvBlob,
   buildXlsxBlob,
@@ -27,6 +30,20 @@ export interface OverviewSeriesPoint {
   hoursSaved: number;
   costSaved: number;
   manualHours: number;
+}
+
+export interface RevenueTrendPoint {
+  label: string;
+  collectedRevenue: number;
+  workflowRevenue: number;
+  pipelineValue: number;
+}
+
+export interface LeadConversionPoint {
+  label: string;
+  leadsCaptured: number;
+  convertedDeals: number;
+  conversionRate: number;
 }
 
 export interface ExecutiveBriefingAction {
@@ -164,6 +181,120 @@ export function buildOverviewTimeSeries(
   });
 }
 
+function getTimeframeLabels(timeframe: OverviewTimeframe): { labels: string[]; weights: number[] } {
+  if (timeframe === '6m') {
+    return {
+      labels: ['Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'],
+      weights: [0.58, 0.69, 0.78, 0.88, 0.96, 1.08],
+    };
+  }
+  if (timeframe === '7d') {
+    const labels = Array.from({ length: 7 }, (_, idx) => {
+      const d = new Date();
+      d.setDate(d.getDate() - (6 - idx));
+      return d.toLocaleDateString('en-US', { weekday: 'short' });
+    });
+    return {
+      labels,
+      weights: [0.78, 0.92, 1.04, 0.98, 1.15, 0.84, 1.02],
+    };
+  }
+  if (timeframe === '30d') {
+    const labels = Array.from({ length: 6 }, (_, idx) => {
+      const d = new Date();
+      d.setDate(d.getDate() - (5 - idx) * 5);
+      return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+    });
+    return {
+      labels,
+      weights: [0.72, 0.81, 0.9, 0.99, 1.08, 1.19],
+    };
+  }
+  const labels = Array.from({ length: 6 }, (_, idx) => {
+    const d = new Date();
+    d.setDate(d.getDate() - (5 - idx) * 15);
+    return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+  });
+  return {
+    labels,
+    weights: [0.64, 0.74, 0.83, 0.92, 1.02, 1.14],
+  };
+}
+
+export function buildRevenueTrendSeries(
+  timeframe: OverviewTimeframe,
+  hasData: boolean,
+  paidInvoiceRevenue: number,
+  workflowRevenue: number,
+  pipelineValue: number
+): RevenueTrendPoint[] {
+  const { labels, weights } = getTimeframeLabels(timeframe);
+  if (!hasData) {
+    return labels.map((label) => ({
+      label,
+      collectedRevenue: 0,
+      workflowRevenue: 0,
+      pipelineValue: 0,
+    }));
+  }
+
+  const tfMultiplier =
+    timeframe === '7d' ? 0.25 : timeframe === '30d' ? 1 : timeframe === '90d' ? 2.6 : 1;
+  const collectedBase = Math.max(0, Math.round((paidInvoiceRevenue * tfMultiplier) / labels.length));
+  const workflowBase = Math.max(0, Math.round((workflowRevenue * tfMultiplier) / labels.length));
+  const pipelineBase = Math.max(0, Math.round(pipelineValue));
+
+  return labels.map((label, idx) => {
+    const w = weights[idx] ?? 1;
+    const secondary = 0.94 + ((idx % 3) * 0.05);
+    return {
+      label,
+      collectedRevenue: Math.round(collectedBase * w),
+      workflowRevenue: Math.round(workflowBase * (w * 0.96 + 0.04) * secondary),
+      pipelineValue: Math.round(pipelineBase * (0.72 + (idx / Math.max(1, labels.length - 1)) * 0.28) * secondary),
+    };
+  });
+}
+
+export function buildLeadConversionSeries(
+  timeframe: OverviewTimeframe,
+  leads: CrmLead[]
+): LeadConversionPoint[] {
+  const { labels, weights } = getTimeframeLabels(timeframe);
+  if (leads.length === 0) {
+    return labels.map((label) => ({
+      label,
+      leadsCaptured: 0,
+      convertedDeals: 0,
+      conversionRate: 0,
+    }));
+  }
+
+  const qualifiedOrWon = leads.filter(
+    (l) => l.stage === 'Proposal Sent' || l.stage === 'Closed Won' || l.score === 'Hot'
+  ).length;
+  const baseConversionRatio = Math.max(0.18, Math.min(0.68, qualifiedOrWon / leads.length));
+
+  const scaleFactor =
+    timeframe === '7d' ? 1.4 : timeframe === '30d' ? 4.5 : timeframe === '90d' ? 11 : 16;
+  const baseLeads = Math.max(4, Math.round((leads.length * scaleFactor) / labels.length));
+
+  return labels.map((label, idx) => {
+    const w = weights[idx] ?? 1;
+    const leadsCaptured = Math.max(1, Math.round(baseLeads * w));
+    const rateWave = 1 + (idx / Math.max(1, labels.length - 1)) * 0.22 - 0.06;
+    const conversionRatio = Math.max(0.12, Math.min(0.85, baseConversionRatio * rateWave));
+    const convertedDeals = Math.max(0, Math.min(leadsCaptured, Math.round(leadsCaptured * conversionRatio)));
+    const conversionRate = Math.round((convertedDeals / leadsCaptured) * 100);
+    return {
+      label,
+      leadsCaptured,
+      convertedDeals,
+      conversionRate,
+    };
+  });
+}
+
 export interface ExecutiveExportInput {
   organizationName: string;
   timeframe: OverviewTimeframe;
@@ -191,19 +322,22 @@ function buildReportSheets(input: ExecutiveExportInput): ExportSheet[] {
   const overdueRev = invoices
     .filter((i) => i.status === 'Overdue')
     .reduce((acc, i) => acc + computeInvoiceTotal(i), 0);
+  const currencyMeta = getCurrencyConfig();
+  const toLocal = (val: number) => roundCurrencyInput(convertFromUsd(val, currencyMeta.code), 2);
   const pipelineVal = leads.reduce((acc, l) => acc + l.value, 0);
   const hotLeads = leads.filter((l) => l.score === 'Hot').length;
 
   const summaryRows: (string | number)[][] = [
     ['Organization', organizationName, 'Selected reporting workspace'],
+    ['Currency', currencyMeta.code, currencyMeta.name],
     ['Timeframe', TIMEFRAME_META[timeframe].label, 'Reporting period'],
     ['Active Workflows', activeWf, `${workflows.length} total configured`],
     ['Monthly Executions', totalRuns, 'Total runs across all workflows'],
-    ['Hours Saved', hoursSaved, `Est. ${formatCurrency(hoursSaved * 50)} at $50/hr`],
-    ['CRM Pipeline Value', Math.round(pipelineVal), `${leads.length} leads (${hotLeads} Hot)`],
-    ['Paid Invoice Revenue', Math.round(paidRev), `${invoices.filter((i) => i.status === 'Paid').length} paid invoices`],
-    ['Pending Invoices', Math.round(pendingRev), `${invoices.filter((i) => i.status === 'Pending').length} awaiting payment`],
-    ['Overdue Invoices', Math.round(overdueRev), `${invoices.filter((i) => i.status === 'Overdue').length} overdue balances`],
+    ['Hours Saved', hoursSaved, `Est. ${formatCurrency(hoursSaved * 50)} at ${formatCurrency(50)}/hr`],
+    ['CRM Pipeline Value', Math.round(toLocal(pipelineVal)), `${leads.length} leads (${hotLeads} Hot)`],
+    ['Paid Invoice Revenue', Math.round(toLocal(paidRev)), `${invoices.filter((i) => i.status === 'Paid').length} paid invoices`],
+    ['Pending Invoices', Math.round(toLocal(pendingRev)), `${invoices.filter((i) => i.status === 'Pending').length} awaiting payment`],
+    ['Overdue Invoices', Math.round(toLocal(overdueRev)), `${invoices.filter((i) => i.status === 'Overdue').length} overdue balances`],
     ['Scheduled Social Posts', socialPosts.filter((p) => p.status === 'Scheduled').length, `${socialPosts.length} total posts`],
     ['Confirmed Appointments', appointments.filter((a) => a.status === 'Confirmed').length, `${appointments.length} total bookings`],
   ];
@@ -215,14 +349,14 @@ function buildReportSheets(input: ExecutiveExportInput): ExportSheet[] {
 
   const workflowSheet: ExportSheet = {
     name: 'Workflows',
-    headers: ['Name', 'Category', 'Status', 'Runs (Mo)', 'Hours Saved / Run', 'Revenue Impact ($)', 'Last Run'],
+    headers: ['Name', 'Category', 'Status', 'Runs (Mo)', 'Hours Saved / Run', `Revenue Impact (${currencyMeta.code})`, 'Last Run'],
     rows: workflows.map((w) => [
       w.name,
       w.category,
       w.active ? 'Active' : 'Paused',
       w.runsThisMonth,
       w.hoursSavedPerRun,
-      w.revenueImpact,
+      toLocal(w.revenueImpact),
       w.lastRun,
     ]),
     summaryRow: [
@@ -231,14 +365,14 @@ function buildReportSheets(input: ExecutiveExportInput): ExportSheet[] {
       `${activeWf} active`,
       totalRuns,
       '',
-      workflows.reduce((acc, w) => acc + w.revenueImpact, 0),
+      toLocal(workflows.reduce((acc, w) => acc + w.revenueImpact, 0)),
       '',
     ],
   };
 
   const pipelineSheet: ExportSheet = {
     name: 'Pipeline by Stage',
-    headers: ['Stage', 'Lead Count', 'Total Value ($)', 'Hot Leads', 'Share (%)'],
+    headers: ['Stage', 'Lead Count', `Total Value (${currencyMeta.code})`, 'Hot Leads', 'Share (%)'],
     rows: STAGES.map((stage) => {
       const stageLeads = leads.filter((l) => l.stage === stage);
       const val = stageLeads.reduce((acc, l) => acc + l.value, 0);
@@ -246,24 +380,24 @@ function buildReportSheets(input: ExecutiveExportInput): ExportSheet[] {
       return [
         stage,
         stageLeads.length,
-        val,
+        toLocal(val),
         stageLeads.filter((l) => l.score === 'Hot').length,
         share,
       ];
     }),
-    summaryRow: ['TOTAL', leads.length, pipelineVal, hotLeads, 100],
+    summaryRow: ['TOTAL', leads.length, toLocal(pipelineVal), hotLeads, 100],
   };
 
   const invoicesSheet: ExportSheet = {
     name: 'Invoices',
-    headers: ['Invoice #', 'Client', 'Status', 'Issue Date', 'Due Date', 'Total w/ Tax ($)', 'Reminders Sent'],
+    headers: ['Invoice #', 'Client', 'Status', 'Issue Date', 'Due Date', `Total w/ Tax (${currencyMeta.code})`, 'Reminders Sent'],
     rows: invoices.map((inv) => [
       inv.invoiceNumber,
       inv.clientName,
       inv.status,
       inv.issueDate,
       inv.dueDate,
-      Math.round(computeInvoiceTotal(inv) * 100) / 100,
+      toLocal(computeInvoiceTotal(inv)),
       inv.remindersSent,
     ]),
     summaryRow: [
@@ -272,7 +406,7 @@ function buildReportSheets(input: ExecutiveExportInput): ExportSheet[] {
       `${invoices.length} invoices`,
       '',
       '',
-      Math.round((paidRev + pendingRev + overdueRev) * 100) / 100,
+      toLocal(paidRev + pendingRev + overdueRev),
       invoices.reduce((acc, i) => acc + i.remindersSent, 0),
     ],
   };

@@ -1,9 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  AlertTriangle,
   ArrowLeft,
   ArrowRight,
   Check,
+  CheckCircle2,
   ChevronDown,
   Copy,
   Download,
@@ -29,7 +31,13 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import { formatCurrency } from '../data/demoData';
+import { computeInvoiceTotal, formatCurrency } from '../data/demoData';
+import {
+  convertFromUsd,
+  convertToUsd,
+  getCurrencyConfig,
+  roundCurrencyInput,
+} from '../utils/currency';
 import {
   CSV_COLUMNS,
   CrmCsvExportModal,
@@ -47,8 +55,13 @@ import { CrmTagsModal, getTagStyle } from './CrmTagsModal';
 import { EmailTemplateManagerModal } from './EmailTemplateManagerModal';
 import { VoiceRecorderButton } from './VoiceRecorderButton';
 import type {
+  Appointment,
   CrmLead,
+  CurrencyCode,
   EmailTemplate,
+  InboxConversation,
+  Invoice,
+  LeadBriefing,
   LeadScore,
   LeadScoringRule,
   LeadStage,
@@ -58,7 +71,11 @@ import type {
 
 interface CrmModuleProps {
   organizationName?: string;
+  currency?: CurrencyCode;
   leads: CrmLead[];
+  conversations?: InboxConversation[];
+  invoices?: Invoice[];
+  appointments?: Appointment[];
   leadTags?: LeadTag[];
   emailTemplates?: EmailTemplate[];
   onSaveEmailTemplate?: (template: EmailTemplate) => void;
@@ -235,7 +252,11 @@ Devon Brooks,Harbor Creative,devon@harborcreative.io,+1 206 555 0171,2400,Propos
 
 export const CrmModule: React.FC<CrmModuleProps> = ({
   organizationName = 'Business Automation Software',
+  currency = 'USD',
   leads,
+  conversations = [],
+  invoices = [],
+  appointments = [],
   leadTags = [],
   emailTemplates = [],
   onSaveEmailTemplate,
@@ -325,16 +346,25 @@ export const CrmModule: React.FC<CrmModuleProps> = ({
   const [copiedDraft, setCopiedDraft] = useState(false);
   const [drawerVoiceError, setDrawerVoiceError] = useState<string | null>(null);
   const [drawerVoiceNotice, setDrawerVoiceNotice] = useState<string | null>(null);
+  const [drawerInterimNote, setDrawerInterimNote] = useState('');
   const [addModalVoiceError, setAddModalVoiceError] = useState<string | null>(null);
+  const [addModalInterimNote, setAddModalInterimNote] = useState('');
+  const [briefingLoading, setBriefingLoading] = useState(false);
+  const [briefingError, setBriefingError] = useState<string | null>(null);
+  const [copiedBriefing, setCopiedBriefing] = useState(false);
 
   useEffect(() => {
     setDrawerVoiceError(null);
     setDrawerVoiceNotice(null);
+    setDrawerInterimNote('');
+    setBriefingError(null);
+    setCopiedBriefing(false);
   }, [selectedLeadId]);
 
   useEffect(() => {
     if (!showAddModal) {
       setAddModalVoiceError(null);
+      setAddModalInterimNote('');
     }
   }, [showAddModal]);
 
@@ -486,7 +516,7 @@ export const CrmModule: React.FC<CrmModuleProps> = ({
       company: formState.company.trim(),
       email: formState.email.trim() || `${formState.name.toLowerCase().replace(/\s+/g, '.')}@example.com`,
       phone: formState.phone.trim() || '+1 (555) 010-0000',
-      value: Math.max(0, Number(formState.value) || 0),
+      value: Math.max(0, roundCurrencyInput(convertToUsd(Number(formState.value) || 0, currency), 2)),
       stage: formState.stage,
       score: formState.score,
       source: formState.source,
@@ -529,7 +559,8 @@ export const CrmModule: React.FC<CrmModuleProps> = ({
     }
 
     const cols = CSV_COLUMNS.filter((c) => c.defaultSelected);
-    const headers = cols.map((c) => c.label);
+    const currencyMeta = getCurrencyConfig(currency);
+    const headers = cols.map((c) => (c.key === 'value' ? `Value (${currencyMeta.code})` : c.label));
     const rows = filteredLeads.map((lead) =>
       cols.map((c) => {
         if (c.key === 'tags') {
@@ -538,12 +569,15 @@ export const CrmModule: React.FC<CrmModuleProps> = ({
             .filter((name): name is string => Boolean(name))
             .join(', ');
         }
+        if (c.key === 'value') {
+          return roundCurrencyInput(convertFromUsd(lead.value, currency), 2);
+        }
         return c.getValue(lead);
       })
     );
     const summaryRow = cols.map((col, idx) => {
       if (idx === 0) return `TOTAL (${filteredLeads.length} leads)`;
-      if (col.key === 'value') return totalPipelineValue;
+      if (col.key === 'value') return roundCurrencyInput(convertFromUsd(totalPipelineValue, currency), 2);
       return '';
     });
     const dateTag = new Date().toISOString().split('T')[0];
@@ -558,7 +592,7 @@ export const CrmModule: React.FC<CrmModuleProps> = ({
             rows,
             summaryRow,
           },
-          buildStageSummarySheet(filteredLeads),
+          buildStageSummarySheet(filteredLeads, currency),
         ],
         { includeHeader: true, sanitizeFormulas: true }
       );
@@ -1313,6 +1347,34 @@ export const CrmModule: React.FC<CrmModuleProps> = ({
                           <span className="text-[11px] text-slate-500">{lead.source}</span>
                         </div>
 
+                        {lead.aiBriefing && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setAiError(null);
+                              setSelectedLeadId(lead.id);
+                            }}
+                            className={`mt-2 inline-flex w-full items-center justify-between gap-1.5 rounded-md border px-2 py-1 text-[10px] font-semibold transition-colors ${
+                              lead.aiBriefing.dealHealth === 'Strong'
+                                ? 'border-emerald-200 bg-emerald-50/70 text-emerald-700 hover:bg-emerald-50'
+                                : lead.aiBriefing.dealHealth === 'At Risk'
+                                  ? 'border-rose-200 bg-rose-50/70 text-rose-700 hover:bg-rose-50'
+                                  : lead.aiBriefing.dealHealth === 'Needs Attention'
+                                    ? 'border-amber-200 bg-amber-50/70 text-amber-800 hover:bg-amber-50'
+                                    : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                            }`}
+                          >
+                            <span className="inline-flex items-center gap-1">
+                              <Sparkles className="h-2.5 w-2.5" />
+                              Brief: {lead.aiBriefing.dealHealth}
+                            </span>
+                            <span className="font-mono tabular-nums opacity-80">
+                              {lead.aiBriefing.nextBestActions.filter((a) => a.completed).length}/
+                              {lead.aiBriefing.nextBestActions.length} actions
+                            </span>
+                          </button>
+                        )}
+
                         {(() => {
                           const assigned = (lead.tags ?? [])
                             .map((id) => tagMap.get(id))
@@ -1464,15 +1526,20 @@ export const CrmModule: React.FC<CrmModuleProps> = ({
 
               <div>
                 <label className="mb-1 block text-xs font-medium text-slate-600">
-                  Deal Value (USD)
+                  Deal Value ({getCurrencyConfig(currency).code})
                 </label>
                 <input
                   type="number"
                   min={0}
-                  value={selectedLead.value}
-                  onChange={(e) =>
-                    onUpdateLead({ ...selectedLead, value: Number(e.target.value) || 0 })
-                  }
+                  step="any"
+                  value={roundCurrencyInput(convertFromUsd(selectedLead.value, currency), 2)}
+                  onChange={(e) => {
+                    const localVal = Math.max(0, Number(e.target.value) || 0);
+                    onUpdateLead({
+                      ...selectedLead,
+                      value: roundCurrencyInput(convertToUsd(localVal, currency), 2),
+                    });
+                  }}
                   className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 font-mono text-sm text-slate-900 tabular-nums focus:border-blue-500 focus:outline-none"
                 />
               </div>
@@ -1668,6 +1735,485 @@ export const CrmModule: React.FC<CrmModuleProps> = ({
                 </p>
               </div>
 
+              {/* AI Executive Summary & Interaction Briefing */}
+              {(() => {
+                const leadEmailLower = selectedLead.email.toLowerCase();
+                const leadCompanyLower = selectedLead.company.toLowerCase();
+                const relatedConvs = conversations.filter(
+                  (c) =>
+                    c.linkedLeadId === selectedLead.id ||
+                    c.email.toLowerCase() === leadEmailLower
+                );
+                const relatedMsgsCount = relatedConvs.reduce(
+                  (acc, c) => acc + c.messages.length,
+                  0
+                );
+                const relatedInvoices = invoices.filter(
+                  (inv) =>
+                    inv.linkedLeadId === selectedLead.id ||
+                    inv.clientEmail.toLowerCase() === leadEmailLower ||
+                    inv.clientName.toLowerCase() === leadCompanyLower
+                );
+                const relatedAppointments = appointments.filter(
+                  (apt) =>
+                    apt.clientEmail.toLowerCase() === leadEmailLower ||
+                    apt.company.toLowerCase() === leadCompanyLower
+                );
+                const relatedScoringLogs = scoringLogs.filter(
+                  (log) => log.leadId === selectedLead.id
+                );
+
+                const handleGenerateLeadBriefing = async () => {
+                  setBriefingLoading(true);
+                  setBriefingError(null);
+                  try {
+                    const tagNames = (selectedLead.tags ?? [])
+                      .map((id) => tagMap.get(id)?.name)
+                      .filter(Boolean) as string[];
+                    const response = await fetch('/api/ai/lead-briefing', {
+                      method: 'POST',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({
+                        organizationName,
+                        lead: {
+                          name: selectedLead.name,
+                          company: selectedLead.company,
+                          email: selectedLead.email,
+                          value: selectedLead.value,
+                          stage: selectedLead.stage,
+                          score: selectedLead.score,
+                          source: selectedLead.source,
+                          owner: selectedLead.owner,
+                          lastActivity: selectedLead.lastActivity,
+                          notes: selectedLead.notes,
+                          tags: tagNames,
+                        },
+                        conversations: relatedConvs.map((c) => ({
+                          channel: c.channel,
+                          leadScore: c.leadScore,
+                          suggestedAction: c.suggestedAction,
+                          messages: c.messages.slice(-8).map((m) => ({
+                            sender: m.sender,
+                            text: m.text.slice(0, 500),
+                            timestamp: m.timestamp,
+                          })),
+                        })),
+                        invoices: relatedInvoices.map((inv) => ({
+                          invoiceNumber: inv.invoiceNumber,
+                          status: inv.status,
+                          total: Math.round(computeInvoiceTotal(inv)),
+                          dueDate: inv.dueDate,
+                          remindersSent: inv.remindersSent,
+                        })),
+                        appointments: relatedAppointments.map((apt) => ({
+                          title: apt.title,
+                          date: apt.date,
+                          time: apt.time,
+                          status: apt.status,
+                        })),
+                        scoringLogs: relatedScoringLogs.map((l) => ({
+                          eventType: l.eventType,
+                          ruleName: l.ruleName,
+                          previousScore: l.previousScore,
+                          nextScore: l.nextScore,
+                          timestamp: l.timestamp,
+                        })),
+                      }),
+                    });
+
+                    const data = await response.json();
+                    if (!response.ok) {
+                      throw new Error(data.error || `Server error (${response.status})`);
+                    }
+
+                    const briefing: LeadBriefing = {
+                      executiveSummary: data.executiveSummary,
+                      dealHealth: data.dealHealth,
+                      keyInsights: data.keyInsights ?? [],
+                      interactionHighlights: data.interactionHighlights ?? [],
+                      risks: data.risks ?? [],
+                      nextBestActions: data.nextBestActions ?? [],
+                      recommendedStage: data.recommendedStage ?? selectedLead.stage,
+                      generatedAt:
+                        data.generatedAt ??
+                        new Date().toLocaleTimeString([], {
+                          hour: '2-digit',
+                          minute: '2-digit',
+                        }),
+                      model: data.model,
+                    };
+
+                    onUpdateLead({
+                      ...selectedLead,
+                      aiBriefing: briefing,
+                    });
+                    onLogAiActivity?.(
+                      `Generated executive briefing for ${selectedLead.name}`,
+                      `${selectedLead.company} · Deal Health: ${briefing.dealHealth} (${relatedMsgsCount} msgs, ${relatedInvoices.length} invoices, ${relatedAppointments.length} calls).`
+                    );
+                  } catch (err) {
+                    setBriefingError(
+                      err instanceof Error
+                        ? err.message
+                        : 'Unable to generate lead executive briefing.'
+                    );
+                  } finally {
+                    setBriefingLoading(false);
+                  }
+                };
+
+                const briefing = selectedLead.aiBriefing;
+                const healthClass =
+                  briefing?.dealHealth === 'Strong'
+                    ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                    : briefing?.dealHealth === 'At Risk'
+                      ? 'border-rose-200 bg-rose-50 text-rose-700'
+                      : briefing?.dealHealth === 'Needs Attention'
+                        ? 'border-amber-200 bg-amber-50 text-amber-800'
+                        : 'border-slate-200 bg-slate-100 text-slate-700';
+
+                const handleCopyBriefing = () => {
+                  if (!briefing) return;
+                  const text = [
+                    `Executive Briefing: ${selectedLead.name} (${selectedLead.company})`,
+                    `Deal Health: ${briefing.dealHealth} | Value: ${formatCurrency(selectedLead.value)} | Stage: ${selectedLead.stage}`,
+                    '',
+                    briefing.executiveSummary,
+                    '',
+                    briefing.keyInsights.length
+                      ? `Key Insights:\n${briefing.keyInsights.map((i) => `- ${i}`).join('\n')}`
+                      : '',
+                    briefing.interactionHighlights.length
+                      ? `\nInteraction Highlights:\n${briefing.interactionHighlights.map((i) => `- ${i}`).join('\n')}`
+                      : '',
+                    briefing.risks.length
+                      ? `\nRisks:\n${briefing.risks.map((i) => `- ${i}`).join('\n')}`
+                      : '',
+                    briefing.nextBestActions.length
+                      ? `\nNext Best Actions:\n${briefing.nextBestActions
+                          .map((a) => `- [${a.completed ? 'x' : ' '}] [${a.urgency}] ${a.title}: ${a.detail}`)
+                          .join('\n')}`
+                      : '',
+                  ]
+                    .filter(Boolean)
+                    .join('\n');
+                  void navigator.clipboard?.writeText(text);
+                  setCopiedBriefing(true);
+                  window.setTimeout(() => setCopiedBriefing(false), 2000);
+                };
+
+                const handleToggleBriefingAction = (actionIndex: number) => {
+                  if (!briefing) return;
+                  const nextActions = briefing.nextBestActions.map((act, idx) =>
+                    idx === actionIndex ? { ...act, completed: !act.completed } : act
+                  );
+                  onUpdateLead({
+                    ...selectedLead,
+                    aiBriefing: {
+                      ...briefing,
+                      nextBestActions: nextActions,
+                    },
+                  });
+                };
+
+                const handleLogBriefingToNotes = () => {
+                  if (!briefing) return;
+                  const stamped = new Date().toLocaleDateString('en-US', {
+                    month: 'short',
+                    day: 'numeric',
+                  });
+                  const summaryBlock = [
+                    `[AI Executive Briefing — ${stamped} · ${briefing.dealHealth}]`,
+                    briefing.executiveSummary,
+                    briefing.nextBestActions.length > 0
+                      ? `Action Plan: ${briefing.nextBestActions
+                          .map((a) => `${a.completed ? '✓' : '•'} ${a.title} (${a.urgency})`)
+                          .join('; ')}`
+                      : '',
+                  ]
+                    .filter(Boolean)
+                    .join('\n');
+                  const existing = selectedLead.notes.trim();
+                  onUpdateLead({
+                    ...selectedLead,
+                    notes: existing ? `${existing}\n\n${summaryBlock}` : summaryBlock,
+                    lastActivity: 'Just now',
+                  });
+                  setDrawerVoiceNotice('AI executive briefing saved to notes.');
+                  onLogAiActivity?.(
+                    `Logged AI briefing to ${selectedLead.name}`,
+                    `Saved ${briefing.dealHealth} summary and action plan to CRM notes.`
+                  );
+                  window.setTimeout(() => {
+                    setDrawerVoiceNotice((prev) =>
+                      prev === 'AI executive briefing saved to notes.' ? null : prev
+                    );
+                  }, 4000);
+                };
+
+                const completedActionsCount =
+                  briefing?.nextBestActions.filter((a) => a.completed).length ?? 0;
+
+                return (
+                  <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/70 p-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5">
+                        <Sparkles className="h-4 w-4 text-slate-800" />
+                        <h3 className="font-display text-xs font-bold text-slate-900">
+                          AI Executive Summary & Briefing
+                        </h3>
+                      </div>
+                      {briefing && (
+                        <span
+                          className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold ${healthClass}`}
+                        >
+                          {briefing.dealHealth}
+                        </span>
+                      )}
+                    </div>
+
+                    <p className="text-[11px] text-slate-500">
+                      Synthesizes{' '}
+                      <span className="font-mono font-medium text-slate-700">
+                        {relatedMsgsCount}
+                      </span>{' '}
+                      msgs ·{' '}
+                      <span className="font-mono font-medium text-slate-700">
+                        {relatedInvoices.length}
+                      </span>{' '}
+                      invoices ·{' '}
+                      <span className="font-mono font-medium text-slate-700">
+                        {relatedAppointments.length}
+                      </span>{' '}
+                      calls · notes
+                    </p>
+
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={briefingLoading}
+                        onClick={() => void handleGenerateLeadBriefing()}
+                        className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-slate-900 px-3 py-2 text-xs font-semibold text-white transition-colors hover:bg-blue-700 disabled:opacity-60"
+                      >
+                        {briefingLoading ? (
+                          <>
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            Building Briefing...
+                          </>
+                        ) : (
+                          <>
+                            <Sparkles className="h-3.5 w-3.5 text-emerald-400" />
+                            {briefing ? 'Refresh Deal Briefing' : 'Generate Deal Briefing'}
+                          </>
+                        )}
+                      </button>
+                      {briefing && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={handleLogBriefingToNotes}
+                            title="Append this executive summary to Contact Notes"
+                            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 whitespace-nowrap"
+                          >
+                            <FileText className="h-3.5 w-3.5 text-blue-600" />
+                            Log
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handleCopyBriefing}
+                            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 whitespace-nowrap"
+                          >
+                            {copiedBriefing ? (
+                              <Check className="h-3.5 w-3.5 text-emerald-600" />
+                            ) : (
+                              <Copy className="h-3.5 w-3.5" />
+                            )}
+                            {copiedBriefing ? 'Copied' : 'Copy'}
+                          </button>
+                        </>
+                      )}
+                    </div>
+
+                    {briefingError && (
+                      <div className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 p-2.5 text-[11px] text-red-800">
+                        <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-red-600" />
+                        <span>{briefingError}</span>
+                      </div>
+                    )}
+
+                    {briefing && (
+                      <div className="space-y-3 border-t border-slate-200 pt-3 text-xs">
+                        <div>
+                          <p className="leading-relaxed text-slate-800">
+                            {briefing.executiveSummary}
+                          </p>
+                          <p className="mt-1 text-[10px] text-slate-400">
+                            Updated at {briefing.generatedAt}
+                          </p>
+                        </div>
+
+                        {briefing.keyInsights.length > 0 && (
+                          <div className="rounded-lg border border-slate-200 bg-white p-2.5">
+                            <p className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-wide text-blue-700">
+                              <CheckCircle2 className="h-3 w-3" />
+                              Key Insights
+                            </p>
+                            <ul className="mt-1.5 space-y-1 text-[11px] text-slate-700">
+                              {briefing.keyInsights.map((item, idx) => (
+                                <li key={idx}>• {item}</li>
+                              ))}
+                            </ul>
+                          </div>
+                        )}
+
+                        {briefing.interactionHighlights.length > 0 && (
+                          <div className="rounded-lg border border-slate-200 bg-white p-2.5">
+                            <p className="text-[10px] font-bold uppercase tracking-wide text-slate-600">
+                              Interaction Timeline Highlights
+                            </p>
+                            <ul className="mt-1.5 space-y-1 text-[11px] text-slate-700">
+                              {briefing.interactionHighlights.map((item, idx) => (
+                                <li key={idx}>• {item}</li>
+                              ))}
+                            </ul>
+                          </div>
+                        )}
+
+                        {briefing.risks.length > 0 && (
+                          <div className="rounded-lg border border-amber-200 bg-amber-50/50 p-2.5">
+                            <p className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-wide text-amber-800">
+                              <AlertTriangle className="h-3 w-3" />
+                              Risks & Open Gaps
+                            </p>
+                            <ul className="mt-1.5 space-y-1 text-[11px] text-slate-700">
+                              {briefing.risks.map((item, idx) => (
+                                <li key={idx}>• {item}</li>
+                              ))}
+                            </ul>
+                          </div>
+                        )}
+
+                        {briefing.nextBestActions.length > 0 && (
+                          <div className="space-y-1.5">
+                            <div className="flex items-center justify-between">
+                              <p className="text-[10px] font-bold uppercase tracking-wide text-slate-600">
+                                Executive Action Checklist
+                              </p>
+                              <span className="font-mono text-[10px] font-semibold text-slate-500 tabular-nums">
+                                {completedActionsCount}/{briefing.nextBestActions.length} done
+                              </span>
+                            </div>
+                            {briefing.nextBestActions.map((act, idx) => (
+                              <button
+                                key={idx}
+                                type="button"
+                                onClick={() => handleToggleBriefingAction(idx)}
+                                className={`flex w-full items-start gap-2.5 rounded-lg border p-2.5 text-left transition-colors ${
+                                  act.completed
+                                    ? 'border-emerald-200 bg-emerald-50/40'
+                                    : 'border-slate-200 bg-white hover:border-blue-200 hover:bg-blue-50/20'
+                                }`}
+                              >
+                                <span
+                                  className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-colors ${
+                                    act.completed
+                                      ? 'border-emerald-600 bg-emerald-600 text-white'
+                                      : 'border-slate-300 bg-white'
+                                  }`}
+                                >
+                                  {act.completed && <Check className="h-2.5 w-2.5" />}
+                                </span>
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span
+                                      className={`font-semibold ${
+                                        act.completed
+                                          ? 'text-slate-500 line-through'
+                                          : 'text-slate-900'
+                                      }`}
+                                    >
+                                      {act.title}
+                                    </span>
+                                    <span
+                                      className={`shrink-0 rounded border px-1.5 py-0.5 text-[10px] font-semibold ${
+                                        act.urgency === 'High'
+                                          ? 'border-rose-200 bg-rose-50 text-rose-700'
+                                          : act.urgency === 'Medium'
+                                            ? 'border-amber-200 bg-amber-50 text-amber-700'
+                                            : 'border-slate-200 bg-slate-50 text-slate-600'
+                                      }`}
+                                    >
+                                      {act.urgency}
+                                    </span>
+                                  </div>
+                                  <p
+                                    className={`mt-0.5 text-[11px] ${
+                                      act.completed ? 'text-slate-400' : 'text-slate-600'
+                                    }`}
+                                  >
+                                    {act.detail}
+                                  </p>
+                                </div>
+                              </button>
+                            ))}
+                          </div>
+                        )}
+
+                        {briefing.recommendedStage &&
+                          briefing.recommendedStage !== selectedLead.stage && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onMoveLeadStage(selectedLead.id, briefing.recommendedStage)
+                              }
+                              className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 text-[11px] font-semibold text-blue-700 hover:bg-blue-100"
+                            >
+                              Move Deal Stage to {briefing.recommendedStage}
+                              <ArrowRight className="h-3 w-3" />
+                            </button>
+                          )}
+
+                        <div className="grid grid-cols-3 gap-1.5 border-t border-slate-200 pt-2.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setProposalLeadId(selectedLead.id);
+                              setShowProposalModal(true);
+                            }}
+                            className="inline-flex items-center justify-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1.5 text-[10px] font-semibold text-slate-700 hover:border-blue-300 hover:text-blue-700"
+                          >
+                            <Mail className="h-3 w-3" />
+                            Proposal
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onOpenInbox();
+                              setSelectedLeadId(null);
+                            }}
+                            className="inline-flex items-center justify-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1.5 text-[10px] font-semibold text-slate-700 hover:border-blue-300 hover:text-blue-700"
+                          >
+                            <MessageSquareMore className="h-3 w-3" />
+                            Inbox
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onCreateInvoiceFromLead(selectedLead);
+                              setSelectedLeadId(null);
+                            }}
+                            className="inline-flex items-center justify-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1.5 text-[10px] font-semibold text-slate-700 hover:border-blue-300 hover:text-blue-700"
+                          >
+                            <ReceiptText className="h-3 w-3" />
+                            Invoice
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+
               <div>
                 <div className="mb-1.5 flex items-center justify-between gap-2">
                   <label className="text-xs font-medium text-slate-600">
@@ -1675,12 +2221,16 @@ export const CrmModule: React.FC<CrmModuleProps> = ({
                   </label>
                   <VoiceRecorderButton
                     variant="inline"
-                    label="Record Note"
+                    label="Dictate Note"
                     contextHint={`CRM lead notes for ${selectedLead.name} at ${selectedLead.company}`}
-                    title="Record a voice note and transcribe it into this lead's notes"
+                    title="Hands-free voice dictation into this lead's notes"
+                    onInterimTranscript={(text) => setDrawerInterimNote(text)}
                     onError={(msg) => {
                       setDrawerVoiceError(msg);
-                      if (msg) setDrawerVoiceNotice(null);
+                      if (msg) {
+                        setDrawerVoiceNotice(null);
+                        setDrawerInterimNote('');
+                      }
                     }}
                     onTranscript={(transcript) => {
                       const existing = selectedLead.notes.trim();
@@ -1691,19 +2241,27 @@ export const CrmModule: React.FC<CrmModuleProps> = ({
                         lastActivity: 'Just now',
                       });
                       setDrawerVoiceError(null);
-                      setDrawerVoiceNotice('Voice note transcribed and added.');
+                      setDrawerInterimNote('');
+                      setDrawerVoiceNotice('Voice note added.');
                       onLogAiActivity?.(
-                        `Gemini AI transcribed CRM note for ${selectedLead.name}`,
+                        `Dictated CRM note for ${selectedLead.name}`,
                         `Appended voice note to ${selectedLead.company} (${selectedLead.stage}).`
                       );
                       window.setTimeout(() => {
                         setDrawerVoiceNotice((prev) =>
-                          prev === 'Voice note transcribed and added.' ? null : prev
+                          prev === 'Voice note added.' ? null : prev
                         );
                       }, 4000);
                     }}
                   />
                 </div>
+                {drawerInterimNote && (
+                  <div className="mb-2 flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 py-1.5 text-[11px] text-emerald-900">
+                    <span className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-emerald-600" aria-hidden="true" />
+                    <span className="font-semibold text-emerald-700">Listening:</span>
+                    <span className="truncate italic">{drawerInterimNote}</span>
+                  </div>
+                )}
                 {drawerVoiceError && (
                   <div className="mb-2 flex items-start gap-1.5 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-[11px] text-red-700">
                     <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-red-600" />
@@ -1921,10 +2479,13 @@ export const CrmModule: React.FC<CrmModuleProps> = ({
                 />
               </div>
               <div>
-                <label className="mb-1 block text-xs font-medium text-slate-700">Deal Value ($)</label>
+                <label className="mb-1 block text-xs font-medium text-slate-700">
+                  Deal Value ({getCurrencyConfig(currency).symbol})
+                </label>
                 <input
                   type="number"
                   min={0}
+                  step="any"
                   value={formState.value}
                   onChange={(e) => setFormState({ ...formState, value: e.target.value })}
                   className="w-full rounded-lg border border-slate-200 px-3 py-2 font-mono text-xs tabular-nums focus:border-blue-500 focus:outline-none"
@@ -1963,8 +2524,12 @@ export const CrmModule: React.FC<CrmModuleProps> = ({
                     variant="inline"
                     label="Dictate"
                     contextHint="new CRM lead discovery notes"
-                    title="Dictate lead notes using Gemini AI transcription"
-                    onError={(msg) => setAddModalVoiceError(msg)}
+                    title="Hands-free voice dictation for new lead notes"
+                    onInterimTranscript={(text) => setAddModalInterimNote(text)}
+                    onError={(msg) => {
+                      setAddModalVoiceError(msg);
+                      if (msg) setAddModalInterimNote('');
+                    }}
                     onTranscript={(transcript) => {
                       setFormState((prev) => ({
                         ...prev,
@@ -1973,13 +2538,21 @@ export const CrmModule: React.FC<CrmModuleProps> = ({
                           : transcript,
                       }));
                       setAddModalVoiceError(null);
+                      setAddModalInterimNote('');
                       onLogAiActivity?.(
-                        'Gemini AI transcribed new lead note',
-                        'Dictated discovery context inside Add Lead modal.'
+                        'Dictated new lead note',
+                        'Captured discovery context via voice inside Add Lead modal.'
                       );
                     }}
                   />
                 </div>
+                {addModalInterimNote && (
+                  <div className="mb-1.5 flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50/70 px-2.5 py-1.5 text-[11px] text-emerald-900">
+                    <span className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-emerald-600" aria-hidden="true" />
+                    <span className="font-semibold text-emerald-700">Listening:</span>
+                    <span className="truncate italic">{addModalInterimNote}</span>
+                  </div>
+                )}
                 {addModalVoiceError && (
                   <div className="mb-1.5 flex items-start gap-1.5 rounded-lg border border-red-200 bg-red-50 px-2.5 py-1.5 text-[11px] text-red-700">
                     <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-red-600" />
@@ -2260,6 +2833,7 @@ export const CrmModule: React.FC<CrmModuleProps> = ({
       )}
       {showScoringModal && onAddScoringRule && onToggleScoringRule && onDeleteScoringRule && onDispatchScoringWebhook && (
         <CrmScoringRulesModal
+          currency={currency}
           leads={leads}
           rules={scoringRules}
           logs={scoringLogs}
@@ -2272,6 +2846,7 @@ export const CrmModule: React.FC<CrmModuleProps> = ({
       )}
       {showCsvExportModal && (
         <CrmCsvExportModal
+          currency={currency}
           allLeads={leads}
           boardFilteredLeads={filteredLeads}
           leadTags={leadTags}

@@ -24,6 +24,7 @@ import {
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
 const GEMINI_MODEL = 'gemini-2.5-flash';
+const INBOX_BRIEFING_MODEL = 'gemini-helium';
 const TRANSCRIBE_MODEL = 'gemini-3.5-transcribe';
 const MAX_AUDIO_BYTES = 12 * 1024 * 1024;
 const ALLOWED_AUDIO_MIME_TYPES = new Set([
@@ -279,6 +280,350 @@ app.post('/api/ai/inbox-reply', async (req, res) => {
     });
   } catch (error) {
     const { status, message } = getFriendlyGeminiError(error);
+    res.status(status).json({ error: message });
+  }
+});
+
+app.post('/api/ai/inbox-thread-summary', async (req, res) => {
+  try {
+    const body = req.body ?? {};
+    const organizationName =
+      typeof body.organizationName === 'string'
+        ? sanitizePlainText(body.organizationName, 120)
+        : 'Our Business';
+    const conversation =
+      body.conversation && typeof body.conversation === 'object' ? body.conversation : null;
+
+    if (!conversation || !Array.isArray(conversation.messages) || conversation.messages.length === 0) {
+      res.status(400).json({ error: 'At least one message is required to summarize a conversation.' });
+      return;
+    }
+
+    const customerName = sanitizePlainText(String(conversation.customerName ?? 'Customer'), 120);
+    const company = sanitizePlainText(String(conversation.company ?? ''), 120);
+    const channel = sanitizePlainText(String(conversation.channel ?? 'Website Chat'), 40);
+    const currentScore = sanitizePlainText(String(conversation.leadScore ?? 'Warm'), 20);
+    const linkedLead =
+      body.linkedLead && typeof body.linkedLead === 'object' ? body.linkedLead : null;
+
+    const transcript = conversation.messages
+      .slice(-24)
+      .map((m: { sender?: string; text?: string; timestamp?: string }) => {
+        const role =
+          m.sender === 'customer'
+            ? `${customerName} (Customer)`
+            : m.sender === 'ai'
+              ? 'AI Agent'
+              : 'Team Agent';
+        const time = typeof m.timestamp === 'string' ? ` [${sanitizePlainText(m.timestamp, 24)}]` : '';
+        const text = sanitizePlainText(String(m.text ?? ''), 1200);
+        return `${role}${time}: ${text}`;
+      })
+      .join('\n');
+
+    const leadContext = linkedLead
+      ? `\nLinked CRM Lead: ${sanitizePlainText(String(linkedLead.name ?? ''), 120)} · Stage: ${sanitizePlainText(String(linkedLead.stage ?? ''), 40)} · Value: $${Number(linkedLead.value) || 0} · Score: ${sanitizePlainText(String(linkedLead.score ?? ''), 20)}`
+      : '';
+
+    const ai = getGeminiClient();
+    const interaction = await ai.interactions.create({
+      model: INBOX_BRIEFING_MODEL,
+      system_instruction:
+        `You are a senior customer operations and revenue analyst for "${organizationName}". ` +
+        `Produce a crisp, factual interaction summary and handoff brief for the omnichannel ${channel} conversation below. ` +
+        `Use ONLY facts present in the transcript and CRM metadata. Never invent quotes, promises, or pricing not mentioned. ` +
+        `Keep bullets short, specific, and immediately useful for a sales or support teammate picking up the thread.`,
+      input:
+        `Customer: ${customerName}${company ? ` (${company})` : ''}\n` +
+        `Channel: ${channel}\nCurrent Lead Score: ${currentScore}${leadContext}\n\n` +
+        `Transcript:\n${transcript}\n\n` +
+        `Return the structured JSON summary.`,
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: {
+          type: 'object',
+          properties: {
+            summary: {
+              type: 'string',
+              description: '2-3 concise sentences capturing what the customer wants, what was answered, and current momentum.',
+            },
+            sentiment: {
+              type: 'string',
+              enum: ['Positive', 'Buying Ready', 'Neutral', 'Frustrated'],
+            },
+            intent: {
+              type: 'string',
+              description: 'Short 2-5 word label describing customer intent.',
+            },
+            keyPoints: {
+              type: 'array',
+              items: { type: 'string' },
+              description: '2-4 factual takeaways from the conversation.',
+            },
+            openQuestions: {
+              type: 'array',
+              items: { type: 'string' },
+              description: '0-3 unanswered customer questions or pending confirmations.',
+            },
+            nextSteps: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  title: { type: 'string' },
+                  detail: { type: 'string' },
+                  priority: { type: 'string', enum: ['High', 'Medium', 'Low'] },
+                },
+                required: ['title', 'detail', 'priority'],
+              },
+              description: '2-3 concrete recommended follow-up actions.',
+            },
+            recommendedLeadScore: {
+              type: 'string',
+              enum: ['Hot', 'Warm', 'Cold'],
+            },
+            suggestedReplyOpener: {
+              type: 'string',
+              description: 'Polite 1-2 sentence opening line an agent can paste directly into the reply box.',
+            },
+          },
+          required: [
+            'summary',
+            'sentiment',
+            'intent',
+            'keyPoints',
+            'openQuestions',
+            'nextSteps',
+            'recommendedLeadScore',
+            'suggestedReplyOpener',
+          ],
+        },
+      },
+      store: false,
+    });
+
+    const rawText = interaction.output_text?.trim() || '';
+    if (!rawText) {
+      res.status(502).json({ error: 'Gemini returned an empty conversation summary.' });
+      return;
+    }
+
+    const parsed = JSON.parse(rawText);
+    const validSentiments = ['Positive', 'Buying Ready', 'Neutral', 'Frustrated'];
+    const validScores = ['Hot', 'Warm', 'Cold'];
+
+    res.json({
+      summary: typeof parsed.summary === 'string' ? parsed.summary : '',
+      sentiment: validSentiments.includes(parsed.sentiment) ? parsed.sentiment : 'Neutral',
+      intent: typeof parsed.intent === 'string' ? parsed.intent : 'General Inquiry',
+      keyPoints: Array.isArray(parsed.keyPoints) ? parsed.keyPoints.slice(0, 4) : [],
+      openQuestions: Array.isArray(parsed.openQuestions) ? parsed.openQuestions.slice(0, 3) : [],
+      nextSteps: Array.isArray(parsed.nextSteps)
+        ? parsed.nextSteps.slice(0, 3).map((step: { title?: string; detail?: string; priority?: string }) => ({
+            title: typeof step.title === 'string' ? step.title : 'Follow up',
+            detail: typeof step.detail === 'string' ? step.detail : '',
+            priority:
+              step.priority === 'High' || step.priority === 'Medium' || step.priority === 'Low'
+                ? step.priority
+                : 'Medium',
+            completed: false,
+          }))
+        : [],
+      recommendedLeadScore: validScores.includes(parsed.recommendedLeadScore)
+        ? parsed.recommendedLeadScore
+        : currentScore,
+      suggestedReplyOpener:
+        typeof parsed.suggestedReplyOpener === 'string' ? parsed.suggestedReplyOpener : '',
+      generatedAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      model: INBOX_BRIEFING_MODEL,
+    });
+  } catch (error) {
+    const { status, message } = getFriendlyGeminiError(error, INBOX_BRIEFING_MODEL);
+    res.status(status).json({ error: message });
+  }
+});
+
+app.post('/api/ai/inbox-daily-briefing', async (req, res) => {
+  try {
+    const body = req.body ?? {};
+    const organizationName =
+      typeof body.organizationName === 'string'
+        ? sanitizePlainText(body.organizationName, 120)
+        : 'Our Business';
+    const channelScope =
+      typeof body.channelScope === 'string'
+        ? sanitizePlainText(body.channelScope, 40)
+        : 'All';
+    const focusNote =
+      typeof body.focusNote === 'string' ? sanitizePlainText(body.focusNote, 400) : '';
+    const conversations = Array.isArray(body.conversations) ? body.conversations.slice(0, 20) : [];
+
+    if (conversations.length === 0) {
+      res.status(400).json({ error: 'No omnichannel conversations are available to brief yet.' });
+      return;
+    }
+
+    const digestInput = conversations.map((c: Record<string, unknown>) => ({
+      id: sanitizePlainText(String(c.id ?? ''), 80),
+      customerName: sanitizePlainText(String(c.customerName ?? 'Customer'), 100),
+      company: sanitizePlainText(String(c.company ?? ''), 100),
+      channel: sanitizePlainText(String(c.channel ?? 'Website Chat'), 40),
+      leadScore: sanitizePlainText(String(c.leadScore ?? 'Warm'), 20),
+      unread: Boolean(c.unread),
+      lastMessageTime: sanitizePlainText(String(c.lastMessageTime ?? ''), 40),
+      suggestedAction: sanitizePlainText(String(c.suggestedAction ?? ''), 180),
+      messageCount: Array.isArray(c.messages) ? c.messages.length : 0,
+      recentMessages: Array.isArray(c.messages)
+        ? c.messages.slice(-5).map((m: { sender?: string; text?: string }) => ({
+            sender: sanitizePlainText(String(m.sender ?? 'customer'), 20),
+            text: sanitizePlainText(String(m.text ?? ''), 320),
+          }))
+        : [],
+    }));
+
+    const ai = getGeminiClient();
+    const interaction = await ai.interactions.create({
+      model: INBOX_BRIEFING_MODEL,
+      system_instruction:
+        `You are an executive head of customer communications for "${organizationName}". ` +
+        `Generate an automated daily briefing synthesizing all provided omnichannel inbox threads (${channelScope === 'All' ? 'Website Chat, WhatsApp, Facebook Messenger' : channelScope}). ` +
+        `Cite ONLY real customers, conversation IDs, channels, and details found in the JSON payload. Never invent fake conversations or metrics. ` +
+        `Prioritize Hot leads, unread threads, pricing/upgrade inquiries, and unanswered questions.`,
+      input:
+        `Daily inbox threads JSON (${conversations.length} conversations):\n${JSON.stringify(digestInput).slice(0, 7500)}\n` +
+        (focusNote ? `\nTeam focus note:\n${focusNote}\n` : '') +
+        `\nReturn a concise, executive-ready daily briefing JSON.`,
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: {
+          type: 'object',
+          properties: {
+            headline: {
+              type: 'string',
+              description: 'Short crisp briefing headline (max 11 words).',
+            },
+            executiveSummary: {
+              type: 'string',
+              description: '2-3 sharp sentences summarizing today’s omnichannel volume, buyer temperature, and top priority.',
+            },
+            overallSentiment: {
+              type: 'string',
+              enum: ['Positive', 'Mixed', 'Urgent', 'Neutral'],
+            },
+            channelBreakdown: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  channel: {
+                    type: 'string',
+                    enum: ['Website Chat', 'WhatsApp', 'Facebook Messenger'],
+                  },
+                  threadCount: { type: 'integer' },
+                  highlight: { type: 'string' },
+                },
+                required: ['channel', 'threadCount', 'highlight'],
+              },
+            },
+            priorityThreads: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  conversationId: { type: 'string' },
+                  customerName: { type: 'string' },
+                  channel: {
+                    type: 'string',
+                    enum: ['Website Chat', 'WhatsApp', 'Facebook Messenger'],
+                  },
+                  urgency: { type: 'string', enum: ['High', 'Medium', 'Low'] },
+                  reason: { type: 'string' },
+                  suggestedNextStep: { type: 'string' },
+                },
+                required: [
+                  'conversationId',
+                  'customerName',
+                  'channel',
+                  'urgency',
+                  'reason',
+                  'suggestedNextStep',
+                ],
+              },
+            },
+            keyThemes: {
+              type: 'array',
+              items: { type: 'string' },
+              description: '2-4 recurring customer themes or objections.',
+            },
+            quickWins: {
+              type: 'array',
+              items: { type: 'string' },
+              description: '2-3 fast actions the team can finish right now.',
+            },
+          },
+          required: [
+            'headline',
+            'executiveSummary',
+            'overallSentiment',
+            'channelBreakdown',
+            'priorityThreads',
+            'keyThemes',
+            'quickWins',
+          ],
+        },
+      },
+      store: false,
+    });
+
+    const rawText = interaction.output_text?.trim() || '';
+    if (!rawText) {
+      res.status(502).json({ error: 'Gemini returned an empty daily inbox briefing.' });
+      return;
+    }
+
+    const parsed = JSON.parse(rawText);
+    const validSentiments = ['Positive', 'Mixed', 'Urgent', 'Neutral'];
+    const validChannels = ['Website Chat', 'WhatsApp', 'Facebook Messenger'];
+    const convIds = new Set<string>(digestInput.map((d: { id: string }) => d.id));
+
+    const priorityThreads = Array.isArray(parsed.priorityThreads)
+      ? parsed.priorityThreads
+          .filter(
+            (p: { conversationId?: string }) =>
+              typeof p.conversationId === 'string' && convIds.has(p.conversationId)
+          )
+          .slice(0, 4)
+      : [];
+
+    const now = new Date();
+    const generatedDate = now.toISOString().slice(0, 10);
+
+    res.json({
+      headline:
+        typeof parsed.headline === 'string' ? parsed.headline : 'Daily Omnichannel Inbox Briefing',
+      executiveSummary:
+        typeof parsed.executiveSummary === 'string' ? parsed.executiveSummary : '',
+      overallSentiment: validSentiments.includes(parsed.overallSentiment)
+        ? parsed.overallSentiment
+        : 'Neutral',
+      channelBreakdown: Array.isArray(parsed.channelBreakdown)
+        ? parsed.channelBreakdown
+            .filter((ch: { channel?: string }) => validChannels.includes(String(ch.channel)))
+            .slice(0, 3)
+        : [],
+      priorityThreads,
+      keyThemes: Array.isArray(parsed.keyThemes) ? parsed.keyThemes.slice(0, 4) : [],
+      quickWins: Array.isArray(parsed.quickWins) ? parsed.quickWins.slice(0, 3) : [],
+      channelScope,
+      conversationCount: conversations.length,
+      generatedDate,
+      generatedAt: now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      model: INBOX_BRIEFING_MODEL,
+    });
+  } catch (error) {
+    const { status, message } = getFriendlyGeminiError(error, INBOX_BRIEFING_MODEL);
     res.status(status).json({ error: message });
   }
 });
@@ -895,6 +1240,153 @@ app.post('/api/ai/executive-briefing', async (req, res) => {
       recommendedActions: Array.isArray(parsed.recommendedActions)
         ? parsed.recommendedActions.slice(0, 4)
         : [],
+      generatedAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      model: GEMINI_MODEL,
+    });
+  } catch (error) {
+    const { status, message } = getFriendlyGeminiError(error);
+    res.status(status).json({ error: message });
+  }
+});
+
+app.post('/api/ai/lead-briefing', async (req, res) => {
+  try {
+    const body = req.body ?? {};
+    const organizationName =
+      typeof body.organizationName === 'string'
+        ? sanitizePlainText(body.organizationName, 120)
+        : 'Our Business';
+    const lead = body.lead && typeof body.lead === 'object' ? body.lead : null;
+
+    if (!lead || typeof lead.name !== 'string' || !lead.name.trim()) {
+      res.status(400).json({ error: 'Selected lead details are required to generate a briefing.' });
+      return;
+    }
+
+    const conversations = Array.isArray(body.conversations) ? body.conversations.slice(0, 6) : [];
+    const invoices = Array.isArray(body.invoices) ? body.invoices.slice(0, 8) : [];
+    const appointments = Array.isArray(body.appointments) ? body.appointments.slice(0, 8) : [];
+    const scoringLogs = Array.isArray(body.scoringLogs) ? body.scoringLogs.slice(0, 8) : [];
+
+    const contextJson = JSON.stringify({
+      lead: {
+        name: sanitizePlainText(String(lead.name ?? ''), 120),
+        company: sanitizePlainText(String(lead.company ?? ''), 120),
+        email: sanitizePlainText(String(lead.email ?? ''), 120),
+        value: Number(lead.value) || 0,
+        stage: sanitizePlainText(String(lead.stage ?? 'New Lead'), 40),
+        score: sanitizePlainText(String(lead.score ?? 'Warm'), 20),
+        source: sanitizePlainText(String(lead.source ?? ''), 60),
+        owner: sanitizePlainText(String(lead.owner ?? ''), 80),
+        lastActivity: sanitizePlainText(String(lead.lastActivity ?? ''), 60),
+        notes: sanitizePlainText(String(lead.notes ?? ''), 1200),
+        tags: Array.isArray(lead.tags) ? lead.tags.slice(0, 10) : [],
+      },
+      conversations,
+      invoices,
+      appointments,
+      scoringLogs,
+    }).slice(0, 6000);
+
+    const ai = getGeminiClient();
+    const interaction = await ai.interactions.create({
+      model: GEMINI_MODEL,
+      system_instruction:
+        `You are a senior B2B revenue intelligence analyst preparing a concise executive deal briefing for "${organizationName}". ` +
+        `Analyze the CRM lead profile, notes, omnichannel inbox conversations, invoices, appointments, and scoring events. ` +
+        `Use ONLY facts present in the provided JSON. Do not invent fake emails, calls, or quotes. ` +
+        `If interaction history is sparse, explicitly note that and recommend concrete discovery actions.`,
+      input:
+        `Lead and interaction data JSON:\n${contextJson}\n\n` +
+        `Generate a sharp executive briefing covering deal health, summary, key insights, interaction highlights, risks, next best actions, and recommended pipeline stage.`,
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: {
+          type: 'object',
+          properties: {
+            executiveSummary: {
+              type: 'string',
+              description: '2-3 concise sentences summarizing who this buyer is, deal momentum, and what matters most right now.',
+            },
+            dealHealth: {
+              type: 'string',
+              enum: ['Strong', 'Early Stage', 'Needs Attention', 'At Risk'],
+            },
+            keyInsights: {
+              type: 'array',
+              items: { type: 'string' },
+              description: '2-3 strategic observations about buyer fit, urgency, or budget.',
+            },
+            interactionHighlights: {
+              type: 'array',
+              items: { type: 'string' },
+              description: '1-4 chronological highlights synthesized from messages, notes, invoices, or calls.',
+            },
+            risks: {
+              type: 'array',
+              items: { type: 'string' },
+              description: '1-3 blockers, overdue invoices, silence gaps, or missing info.',
+            },
+            nextBestActions: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  title: { type: 'string' },
+                  detail: { type: 'string' },
+                  urgency: { type: 'string', enum: ['High', 'Medium', 'Low'] },
+                },
+                required: ['title', 'detail', 'urgency'],
+              },
+              description: '2-3 specific next steps for the account owner.',
+            },
+            recommendedStage: {
+              type: 'string',
+              enum: ['New Lead', 'Contacted', 'Proposal Sent', 'Closed Won'],
+            },
+          },
+          required: [
+            'executiveSummary',
+            'dealHealth',
+            'keyInsights',
+            'interactionHighlights',
+            'risks',
+            'nextBestActions',
+            'recommendedStage',
+          ],
+        },
+      },
+      store: false,
+    });
+
+    const rawText = interaction.output_text?.trim() || '';
+    if (!rawText) {
+      res.status(502).json({ error: 'Gemini returned an empty lead briefing.' });
+      return;
+    }
+
+    const parsed = JSON.parse(rawText);
+    const validHealth = ['Strong', 'Early Stage', 'Needs Attention', 'At Risk'];
+    const validStages = ['New Lead', 'Contacted', 'Proposal Sent', 'Closed Won'];
+
+    res.json({
+      executiveSummary:
+        typeof parsed.executiveSummary === 'string' ? parsed.executiveSummary : '',
+      dealHealth: validHealth.includes(parsed.dealHealth)
+        ? parsed.dealHealth
+        : 'Early Stage',
+      keyInsights: Array.isArray(parsed.keyInsights) ? parsed.keyInsights.slice(0, 4) : [],
+      interactionHighlights: Array.isArray(parsed.interactionHighlights)
+        ? parsed.interactionHighlights.slice(0, 5)
+        : [],
+      risks: Array.isArray(parsed.risks) ? parsed.risks.slice(0, 3) : [],
+      nextBestActions: Array.isArray(parsed.nextBestActions)
+        ? parsed.nextBestActions.slice(0, 3)
+        : [],
+      recommendedStage: validStages.includes(parsed.recommendedStage)
+        ? parsed.recommendedStage
+        : lead.stage,
       generatedAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
       model: GEMINI_MODEL,
     });

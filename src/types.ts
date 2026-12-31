@@ -13,6 +13,8 @@ export type DashboardModule =
 
 export type SubscriptionPlanId = 'starter' | 'growth' | 'agency';
 
+export type CurrencyCode = 'USD' | 'EUR' | 'GBP' | 'CAD';
+
 export type ChannelType = 'Website Chat' | 'WhatsApp' | 'Facebook Messenger';
 
 export type LeadStage = 'New Lead' | 'Contacted' | 'Proposal Sent' | 'Closed Won';
@@ -40,6 +42,22 @@ export interface Organization {
 
 export type WorkflowNodeType = 'trigger' | 'condition' | 'action';
 
+export type WorkflowWireStyle = 'bezier' | 'orthogonal' | 'straight';
+
+export type WorkflowWireColor = 'blue' | 'emerald' | 'amber' | 'slate' | 'rose';
+
+export interface WorkflowConnection {
+  id: string;
+  sourceId: string;
+  targetId: string;
+  sourcePort?: 'main' | 'yes' | 'no';
+  label?: string;
+  style?: WorkflowWireStyle;
+  bendOffset?: number;
+  color?: WorkflowWireColor;
+  dashed?: boolean;
+}
+
 export interface WorkflowStep {
   id: string;
   type: WorkflowNodeType;
@@ -62,6 +80,8 @@ export interface Workflow {
   revenueImpact: number;
   lastRun: string;
   steps: WorkflowStep[];
+  wireStyle?: WorkflowWireStyle;
+  customConnections?: WorkflowConnection[];
 }
 
 export interface WorkflowTemplate {
@@ -104,6 +124,56 @@ export interface ChatMessage {
   intentHint?: string;
 }
 
+export interface InboxSummaryAction {
+  title: string;
+  detail: string;
+  priority: 'High' | 'Medium' | 'Low';
+  completed?: boolean;
+}
+
+export interface InboxThreadSummary {
+  summary: string;
+  sentiment: 'Positive' | 'Buying Ready' | 'Neutral' | 'Frustrated';
+  intent: string;
+  keyPoints: string[];
+  openQuestions: string[];
+  nextSteps: InboxSummaryAction[];
+  recommendedLeadScore: LeadScore;
+  suggestedReplyOpener: string;
+  generatedAt: string;
+  model?: string;
+}
+
+export interface InboxDailyBriefingChannel {
+  channel: ChannelType;
+  threadCount: number;
+  highlight: string;
+}
+
+export interface InboxDailyBriefingPriority {
+  conversationId: string;
+  customerName: string;
+  channel: ChannelType;
+  urgency: 'High' | 'Medium' | 'Low';
+  reason: string;
+  suggestedNextStep: string;
+}
+
+export interface InboxDailyBriefing {
+  headline: string;
+  executiveSummary: string;
+  overallSentiment: 'Positive' | 'Mixed' | 'Urgent' | 'Neutral';
+  channelBreakdown: InboxDailyBriefingChannel[];
+  priorityThreads: InboxDailyBriefingPriority[];
+  keyThemes: string[];
+  quickWins: string[];
+  channelScope: string;
+  conversationCount: number;
+  generatedDate: string; // YYYY-MM-DD
+  generatedAt: string;
+  model?: string;
+}
+
 export interface InboxConversation {
   id: string;
   customerName: string;
@@ -118,6 +188,7 @@ export interface InboxConversation {
   linkedLeadId?: string;
   suggestedAction?: string;
   messages: ChatMessage[];
+  aiSummary?: InboxThreadSummary;
 }
 
 export type LeadTagColor =
@@ -134,6 +205,25 @@ export interface LeadTag {
   id: string;
   name: string;
   color: LeadTagColor;
+}
+
+export interface LeadBriefingAction {
+  title: string;
+  detail: string;
+  urgency: 'High' | 'Medium' | 'Low';
+  completed?: boolean;
+}
+
+export interface LeadBriefing {
+  executiveSummary: string;
+  dealHealth: 'Strong' | 'Early Stage' | 'Needs Attention' | 'At Risk';
+  keyInsights: string[];
+  interactionHighlights: string[];
+  risks: string[];
+  nextBestActions: LeadBriefingAction[];
+  recommendedStage: LeadStage;
+  generatedAt: string;
+  model?: string;
 }
 
 export interface CrmLead {
@@ -156,6 +246,7 @@ export interface CrmLead {
   aiRecommendedStage?: LeadStage;
   aiOutreachSubject?: string;
   aiOutreachMessage?: string;
+  aiBriefing?: LeadBriefing;
 }
 
 export interface SocialPost {
