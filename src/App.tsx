@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { MotionConfig } from 'framer-motion';
 import { AdminPortal } from './components/AdminPortal';
 import { BillingBookingsModule } from './components/BillingBookingsModule';
@@ -6,6 +6,8 @@ import { CommandPalette } from './components/CommandPalette';
 import { CrmModule } from './components/CrmModule';
 import { Header } from './components/Header';
 import { InboxModule } from './components/InboxModule';
+import { KeyboardShortcutsModal } from './components/KeyboardShortcutsModal';
+import { LiveNotificationLogModal } from './components/LiveNotificationLogModal';
 import { LandingPage } from './components/LandingPage';
 import { MarketingModule } from './components/MarketingModule';
 import { OverviewModule } from './components/OverviewModule';
@@ -169,7 +171,18 @@ export default function App() {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [shortcutsModalOpen, setShortcutsModalOpen] = useState(false);
+  const [liveLogOpen, setLiveLogOpen] = useState(false);
   const [openAiWorkflowModal, setOpenAiWorkflowModal] = useState(false);
+  const [theme, setTheme] = useState<'light' | 'dark'>(() => {
+    try {
+      return window.localStorage.getItem('bas-theme') === 'dark' ? 'dark' : 'light';
+    } catch {
+      return 'light';
+    }
+  });
+  const [goChordActive, setGoChordActive] = useState(false);
+  const goChordTimerRef = useRef<number | null>(null);
 
   // Admin auth token held strictly in memory (never stored in localStorage/sessionStorage)
   const [adminToken, setAdminToken] = useState<string | null>(null);
@@ -293,17 +306,103 @@ export default function App() {
     currency,
   ]);
 
-  // Global keyboard shortcut for Command Palette (Cmd+K / Ctrl+K)
+  // Apply Light/Dark theme class to <html> and persist preference
   useEffect(() => {
+    const root = document.documentElement;
+    if (theme === 'dark') {
+      root.classList.add('dark');
+      root.style.colorScheme = 'dark';
+    } else {
+      root.classList.remove('dark');
+      root.style.colorScheme = 'light';
+    }
+    try {
+      window.localStorage.setItem('bas-theme', theme);
+    } catch {
+      // Ignore storage errors
+    }
+  }, [theme]);
+
+  const handleToggleTheme = useCallback(() => {
+    setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
+  }, []);
+
+  // Global keyboard shortcuts: Command Palette (Cmd+K / Ctrl+K), Shortcuts Help (?), and Go-To chords (g + key)
+  useEffect(() => {
+    const isEditableTarget = (target: EventTarget | null) => {
+      if (!(target instanceof HTMLElement)) return false;
+      const tag = target.tagName;
+      return (
+        tag === 'INPUT' ||
+        tag === 'TEXTAREA' ||
+        tag === 'SELECT' ||
+        target.isContentEditable
+      );
+    };
+
+    const GO_ROUTES: Record<string, DashboardModule> = {
+      o: 'overview',
+      w: 'workflows',
+      i: 'inbox',
+      c: 'crm',
+      m: 'marketing',
+      b: 'billing',
+      s: 'settings',
+    };
+
+    const clearGoChord = () => {
+      setGoChordActive(false);
+      if (goChordTimerRef.current !== null) {
+        window.clearTimeout(goChordTimerRef.current);
+        goChordTimerRef.current = null;
+      }
+    };
+
     const handleKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
+        clearGoChord();
+        setShortcutsModalOpen(false);
         setCommandPaletteOpen((v) => !v);
+        return;
+      }
+
+      if (viewMode !== 'dashboard' || e.metaKey || e.ctrlKey || e.altKey || isEditableTarget(e.target)) {
+        return;
+      }
+
+      if (e.key === '?') {
+        e.preventDefault();
+        clearGoChord();
+        setCommandPaletteOpen(false);
+        setShortcutsModalOpen((v) => !v);
+        return;
+      }
+
+      const lower = e.key.toLowerCase();
+      if (goChordTimerRef.current !== null) {
+        if (lower in GO_ROUTES && !commandPaletteOpen && !shortcutsModalOpen) {
+          e.preventDefault();
+          setActiveModule(GO_ROUTES[lower]);
+        }
+        clearGoChord();
+        return;
+      }
+
+      if (lower === 'g' && !e.shiftKey && !commandPaletteOpen && !shortcutsModalOpen) {
+        setGoChordActive(true);
+        goChordTimerRef.current = window.setTimeout(clearGoChord, 1400);
       }
     };
     window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, []);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      if (goChordTimerRef.current !== null) {
+        window.clearTimeout(goChordTimerRef.current);
+        goChordTimerRef.current = null;
+      }
+    };
+  }, [viewMode, commandPaletteOpen, shortcutsModalOpen]);
 
   const currentOrg = useMemo(
     () => ORGANIZATIONS.find((o) => o.id === currentOrgId) ?? ORGANIZATIONS[0],
@@ -360,9 +459,10 @@ export default function App() {
         title,
         detail,
         timestamp: 'Just now',
+        createdAtIso: new Date().toISOString(),
         outcome,
       };
-      setActivities((prev) => [event, ...prev].slice(0, 30));
+      setActivities((prev) => [event, ...prev].slice(0, 60));
     },
     []
   );
@@ -505,9 +605,125 @@ export default function App() {
     );
   };
 
+  // --- Live Cross-Module Workflow Trigger Runner ---
+  const fireWorkflowTrigger = useCallback(
+    (
+      triggerType:
+        | 'new_lead'
+        | 'deal_closed'
+        | 'invoice_created'
+        | 'invoice_paid'
+        | 'invoice_reminder'
+        | 'booking_created',
+      contextDetail: string,
+      targetModule: DashboardModule
+    ) => {
+      const keywordsByTrigger: Record<typeof triggerType, string[]> = {
+        new_lead: ['lead', 'crm', 'capture', 'inbound', 'qualif'],
+        deal_closed: ['deal', 'closed', 'invoice', 'onboard', 'won'],
+        invoice_created: ['invoice', 'billing', 'payment'],
+        invoice_paid: ['invoice', 'paid', 'receipt', 'onboard', 'payment'],
+        invoice_reminder: ['invoice', 'reminder', 'overdue', 'payment'],
+        booking_created: ['book', 'appointment', 'calendar', 'meeting', 'remind'],
+      };
+      const keywords = keywordsByTrigger[triggerType];
+
+      const matched = workflows.filter((wf) => {
+        if (!wf.active) return false;
+        const haystack = `${wf.name} ${wf.category} ${wf.description}`.toLowerCase();
+        return keywords.some((kw) => haystack.includes(kw));
+      });
+
+      if (matched.length === 0) return;
+
+      const matchedIds = new Set(matched.map((w) => w.id));
+      setWorkflows((prev) =>
+        prev.map((w) =>
+          matchedIds.has(w.id)
+            ? { ...w, runsThisMonth: w.runsThisMonth + 1, lastRun: 'Just now' }
+            : w
+        )
+      );
+
+      const primaryWf = matched[0];
+      const extraLabel = matched.length > 1 ? ` (+${matched.length - 1} more)` : '';
+      const notif: NotificationItem = {
+        id: `notif-wf-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        title: `Workflow ran: ${primaryWf.name}${extraLabel}`,
+        body: contextDetail,
+        timestamp: 'Just now',
+        createdAtIso: new Date().toISOString(),
+        read: false,
+        module: targetModule,
+        category: 'workflow',
+      };
+      setNotifications((prev) => [notif, ...prev].slice(0, 60));
+      appendActivity(
+        'Workflow',
+        `Auto-triggered "${primaryWf.name}"${extraLabel}`,
+        contextDetail,
+        'Success'
+      );
+    },
+    [appendActivity, workflows]
+  );
+
   // --- Inbox Handlers ---
   const handleUpdateConversation = (updated: InboxConversation) => {
     setConversations((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
+  };
+
+  const handleBulkUpdateConversations = (ids: string[], patch: Partial<InboxConversation>) => {
+    const idSet = new Set(ids);
+    setConversations((prev) =>
+      prev.map((c) => (idSet.has(c.id) ? { ...c, ...patch } : c))
+    );
+    appendActivity(
+      'AI Inbox',
+      `Updated ${ids.length} conversation${ids.length === 1 ? '' : 's'}`,
+      'Applied bulk action in Omnichannel AI Inbox.',
+      'Updated'
+    );
+  };
+
+  const handleBatchTransformConversations = (
+    ids: string[],
+    updater: (conv: InboxConversation) => InboxConversation,
+    actionSummary: string
+  ) => {
+    const idSet = new Set(ids);
+    setConversations((prev) =>
+      prev.map((c) => (idSet.has(c.id) ? updater(c) : c))
+    );
+    appendActivity('AI Inbox', actionSummary, 'Applied batch action in Omnichannel AI Inbox.', 'Updated');
+  };
+
+  const handleDeleteConversations = (ids: string[]) => {
+    const idSet = new Set(ids);
+    setConversations((prev) => prev.filter((c) => !idSet.has(c.id)));
+    appendActivity(
+      'AI Inbox',
+      `Removed ${ids.length} conversation${ids.length === 1 ? '' : 's'}`,
+      'Deleted selected threads from Inbox.',
+      'Updated'
+    );
+  };
+
+  const handleRestoreConversations = (snapshots: InboxConversation[]) => {
+    if (snapshots.length === 0) return;
+    const snapMap = new Map(snapshots.map((c) => [c.id, c]));
+    setConversations((prev) => {
+      const existingIds = new Set(prev.map((c) => c.id));
+      const updated = prev.map((c) => snapMap.get(c.id) ?? c);
+      const restoredMissing = snapshots.filter((c) => !existingIds.has(c.id));
+      return restoredMissing.length > 0 ? [...restoredMissing, ...updated] : updated;
+    });
+    appendActivity(
+      'AI Inbox',
+      `Undid batch action (${snapshots.length} thread${snapshots.length === 1 ? '' : 's'})`,
+      'Restored previous conversation states in Omnichannel AI Inbox.',
+      'Updated'
+    );
   };
 
   const handleSyncLeadScore = (leadId: string | undefined, score: LeadScore, note?: string) => {
@@ -666,6 +882,11 @@ export default function App() {
       `${lead.company} · ${formatCurrency(lead.value)} · ${lead.score} score.`,
       'Success'
     );
+    fireWorkflowTrigger(
+      'new_lead',
+      `Triggered by new lead ${lead.name} (${lead.company}).`,
+      'crm'
+    );
   };
 
   const handleBulkAddLeads = (newLeads: CrmLead[]) => {
@@ -731,6 +952,11 @@ export default function App() {
           'Success'
         );
       }
+      fireWorkflowTrigger(
+        'deal_closed',
+        `Closed Won deal ${existing.company} (${formatCurrency(existing.value)}).`,
+        'billing'
+      );
     }
   };
 
@@ -740,6 +966,50 @@ export default function App() {
     if (target) {
       appendActivity('CRM', `Removed lead ${target.name}`, target.company, 'Updated');
     }
+  };
+
+  const handleBulkMoveLeadStage = (leadIds: string[], nextStage: LeadStage) => {
+    const idSet = new Set(leadIds);
+    setLeads((prev) =>
+      prev.map((l) => (idSet.has(l.id) ? { ...l, stage: nextStage, lastActivity: 'Just now' } : l))
+    );
+    appendActivity(
+      'CRM',
+      `Moved ${leadIds.length} lead${leadIds.length === 1 ? '' : 's'} to ${nextStage}`,
+      'Applied bulk stage update in CRM pipeline.',
+      'Updated'
+    );
+    if (nextStage === 'Closed Won') {
+      fireWorkflowTrigger(
+        'deal_closed',
+        `Bulk moved ${leadIds.length} lead${leadIds.length === 1 ? '' : 's'} to Closed Won.`,
+        'crm'
+      );
+    }
+  };
+
+  const handleBulkUpdateLeadScore = (leadIds: string[], nextScore: LeadScore) => {
+    const idSet = new Set(leadIds);
+    setLeads((prev) =>
+      prev.map((l) => (idSet.has(l.id) ? { ...l, score: nextScore, lastActivity: 'Just now' } : l))
+    );
+    appendActivity(
+      'CRM',
+      `Scored ${leadIds.length} lead${leadIds.length === 1 ? '' : 's'} as ${nextScore}`,
+      'Applied bulk temperature update in CRM pipeline.',
+      'Updated'
+    );
+  };
+
+  const handleBulkDeleteLeads = (leadIds: string[]) => {
+    const idSet = new Set(leadIds);
+    setLeads((prev) => prev.filter((l) => !idSet.has(l.id)));
+    appendActivity(
+      'CRM',
+      `Deleted ${leadIds.length} lead${leadIds.length === 1 ? '' : 's'}`,
+      'Removed selected records from CRM pipeline.',
+      'Updated'
+    );
   };
 
   // --- Automated Lead Scoring Rule Engine Handlers ---
@@ -920,9 +1190,15 @@ export default function App() {
       `${invoice.clientName} · ${formatCurrency(computeInvoiceTotal(invoice))} due ${invoice.dueDate}.`,
       'Success'
     );
+    fireWorkflowTrigger(
+      'invoice_created',
+      `Issued ${invoice.invoiceNumber} for ${invoice.clientName}.`,
+      'billing'
+    );
   };
 
   const handleUpdateInvoiceStatus = (id: string, status: InvoiceStatus) => {
+    const target = invoices.find((i) => i.id === id);
     setInvoices((prev) =>
       prev.map((inv) => {
         if (inv.id !== id) return inv;
@@ -935,9 +1211,17 @@ export default function App() {
         return { ...inv, status };
       })
     );
+    if (target && status === 'Paid') {
+      fireWorkflowTrigger(
+        'invoice_paid',
+        `Payment received for ${target.invoiceNumber} (${target.clientName}).`,
+        'billing'
+      );
+    }
   };
 
   const handleSendPaymentReminder = (id: string) => {
+    const target = invoices.find((i) => i.id === id);
     setInvoices((prev) =>
       prev.map((inv) => {
         if (inv.id !== id) return inv;
@@ -954,6 +1238,13 @@ export default function App() {
         };
       })
     );
+    if (target) {
+      fireWorkflowTrigger(
+        'invoice_reminder',
+        `Reminder dispatched for ${target.invoiceNumber} (${target.clientEmail}).`,
+        'billing'
+      );
+    }
   };
 
   const handleDeleteInvoice = (id: string) => {
@@ -967,6 +1258,11 @@ export default function App() {
       `Scheduled meeting with ${appointment.clientName}`,
       `${appointment.title} on ${appointment.date} at ${appointment.time}.`,
       'Success'
+    );
+    fireWorkflowTrigger(
+      'booking_created',
+      `Queued SMS reminder for ${appointment.clientName} (${appointment.date}).`,
+      'billing'
     );
   };
 
@@ -1100,7 +1396,7 @@ export default function App() {
 
   return (
     <MotionConfig reducedMotion="user">
-    <div className="flex min-h-screen bg-slate-50 text-slate-900">
+    <div className="flex min-h-screen bg-slate-50 text-slate-900 transition-colors dark:bg-slate-950 dark:text-slate-100">
       <Sidebar
         activeModule={activeModule}
         collapsed={sidebarCollapsed}
@@ -1139,6 +1435,10 @@ export default function App() {
             setNotifications((prev) => prev.map((n) => ({ ...n, read: true })))
           }
           onOpenSearch={() => setCommandPaletteOpen(true)}
+          onOpenShortcuts={() => setShortcutsModalOpen(true)}
+          onOpenLiveLog={() => setLiveLogOpen(true)}
+          theme={theme}
+          onToggleTheme={handleToggleTheme}
         />
 
         <main className="mx-auto w-full max-w-[1440px] flex-1 p-4 lg:p-6">
@@ -1177,6 +1477,7 @@ export default function App() {
               organizationName={currentOrg.name}
               conversations={conversations}
               leads={leads}
+              leadTags={leadTags}
               emailTemplates={emailTemplates}
               onSaveEmailTemplate={(template) => {
                 setEmailTemplates((prev) => {
@@ -1191,6 +1492,10 @@ export default function App() {
                 setEmailTemplates((prev) => prev.filter((t) => t.id !== templateId));
               }}
               onUpdateConversation={handleUpdateConversation}
+              onBulkUpdateConversations={handleBulkUpdateConversations}
+              onBatchTransformConversations={handleBatchTransformConversations}
+              onDeleteConversations={handleDeleteConversations}
+              onRestoreConversations={handleRestoreConversations}
               onSyncLeadScore={handleSyncLeadScore}
               onLogAiActivity={(title, detail) =>
                 appendActivity('AI Inbox', title, detail, 'AI Reply')
@@ -1253,6 +1558,9 @@ export default function App() {
               onUpdateLead={handleUpdateLead}
               onMoveLeadStage={handleMoveLeadStage}
               onDeleteLead={handleDeleteLead}
+              onBulkMoveLeadStage={handleBulkMoveLeadStage}
+              onBulkUpdateLeadScore={handleBulkUpdateLeadScore}
+              onBulkDeleteLeads={handleBulkDeleteLeads}
               onCreateInvoiceFromLead={handleCreateInvoiceFromLead}
               onOpenInbox={() => setActiveModule('inbox')}
               onLogAiActivity={(title, detail) =>
@@ -1279,6 +1587,8 @@ export default function App() {
               currency={currency}
               invoices={invoices}
               appointments={appointments}
+              leads={leads}
+              conversations={conversations}
               onAddInvoice={handleAddInvoice}
               onUpdateInvoiceStatus={handleUpdateInvoiceStatus}
               onSendPaymentReminder={handleSendPaymentReminder}
@@ -1393,9 +1703,48 @@ export default function App() {
           setPublicPage('home');
           setViewMode('landing');
         }}
+        onOpenShortcuts={() => setShortcutsModalOpen(true)}
+        theme={theme}
+        onToggleTheme={handleToggleTheme}
         onToggleDemoMode={handleToggleDemoMode}
         demoMode={demoMode}
       />
+
+      <KeyboardShortcutsModal
+        open={shortcutsModalOpen}
+        onClose={() => setShortcutsModalOpen(false)}
+      />
+
+      <LiveNotificationLogModal
+        open={liveLogOpen}
+        onClose={() => setLiveLogOpen(false)}
+        notifications={notifications}
+        activities={activities}
+        workflows={workflows}
+        onMarkNotificationRead={(id) =>
+          setNotifications((prev) =>
+            prev.map((n) => (n.id === id ? { ...n, read: true } : n))
+          )
+        }
+        onMarkAllRead={() =>
+          setNotifications((prev) => prev.map((n) => ({ ...n, read: true })))
+        }
+        onClearLog={() => setNotifications([])}
+        onNavigateModule={setActiveModule}
+      />
+
+      {goChordActive && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-5 right-5 z-50 rounded-xl border border-slate-700 bg-slate-900 px-3.5 py-2 text-[11px] text-slate-200 shadow-xl"
+        >
+          <span className="font-semibold text-white">Go to:</span>{' '}
+          <span className="font-mono text-slate-300">
+            O Overview · W Workflows · I Inbox · C CRM · M Marketing · B Billing · S Settings
+          </span>
+        </div>
+      )}
     </div>
     </MotionConfig>
   );

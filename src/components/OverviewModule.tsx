@@ -480,9 +480,9 @@ export const OverviewModule: React.FC<OverviewModuleProps> = ({
   return (
     <div className="space-y-6">
       {/* Executive Command Bar */}
-      <div className="flex flex-col items-start justify-between gap-3 rounded-xl border border-slate-200 bg-white px-4 py-3 sm:flex-row sm:items-center">
+      <div className="flex flex-col items-start justify-between gap-3 rounded-xl border border-slate-200 bg-white px-4 py-3 dark:border-slate-800 dark:bg-slate-900 sm:flex-row sm:items-center">
         <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex rounded-lg bg-slate-100 p-1" role="tablist" aria-label="Timeframe filter">
+          <div className="inline-flex rounded-lg bg-slate-100 p-1 dark:bg-slate-800" role="tablist" aria-label="Timeframe filter">
             {(['7d', '30d', '90d', '6m'] as OverviewTimeframe[]).map((tf) => (
               <button
                 key={tf}
@@ -492,15 +492,15 @@ export const OverviewModule: React.FC<OverviewModuleProps> = ({
                 onClick={() => setTimeframe(tf)}
                 className={`rounded-md px-3 py-1 text-xs font-semibold transition-colors whitespace-nowrap ${
                   timeframe === tf
-                    ? 'bg-white text-slate-900 shadow-sm'
-                    : 'text-slate-600 hover:text-slate-900'
+                    ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-700 dark:text-slate-100'
+                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
                 }`}
               >
                 {TIMEFRAME_META[tf].shortLabel}
               </button>
             ))}
           </div>
-          <span className="hidden text-xs text-slate-500 md:inline">
+          <span className="hidden text-xs text-slate-500 dark:text-slate-400 md:inline">
             Showing {TIMEFRAME_META[timeframe].label.toLowerCase()} ({TIMEFRAME_META[timeframe].description})
           </span>
         </div>
@@ -511,26 +511,26 @@ export const OverviewModule: React.FC<OverviewModuleProps> = ({
             <button
               type="button"
               onClick={() => setShowExportMenu((v) => !v)}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
             >
-              <Download className="h-3.5 w-3.5 text-slate-500" />
+              <Download className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400" />
               Export Report
               <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
             </button>
             {showExportMenu && (
-              <div className="absolute right-0 z-30 mt-1.5 w-56 overflow-hidden rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg">
+              <div className="absolute right-0 z-30 mt-1.5 w-56 overflow-hidden rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg dark:border-slate-700 dark:bg-slate-900">
                 <button
                   type="button"
                   onClick={() => {
                     downloadExecutiveExcel(exportPayload);
                     setShowExportMenu(false);
                   }}
-                  className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-50"
+                  className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-50 dark:text-slate-200 dark:hover:bg-slate-800"
                 >
                   <FileSpreadsheet className="h-4 w-4 text-emerald-600 shrink-0" />
                   <div>
-                    <p className="font-semibold text-slate-900">Excel Workbook (.xlsx)</p>
-                    <p className="text-[10px] text-slate-500">4 sheets: Summary, Flows, CRM, Bills</p>
+                    <p className="font-semibold text-slate-900 dark:text-slate-100">Excel Workbook (.xlsx)</p>
+                    <p className="text-[10px] text-slate-500 dark:text-slate-400">4 sheets: Summary, Flows, CRM, Bills</p>
                   </div>
                 </button>
                 <button
@@ -539,27 +539,27 @@ export const OverviewModule: React.FC<OverviewModuleProps> = ({
                     downloadExecutiveCsv(exportPayload);
                     setShowExportMenu(false);
                   }}
-                  className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-50"
+                  className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-50 dark:text-slate-200 dark:hover:bg-slate-800"
                 >
                   <FileText className="h-4 w-4 text-blue-600 shrink-0" />
                   <div>
-                    <p className="font-semibold text-slate-900">CSV Summary (.csv)</p>
-                    <p className="text-[10px] text-slate-500">UTF-8 spreadsheet snapshot</p>
+                    <p className="font-semibold text-slate-900 dark:text-slate-100">CSV Summary (.csv)</p>
+                    <p className="text-[10px] text-slate-500 dark:text-slate-400">UTF-8 spreadsheet snapshot</p>
                   </div>
                 </button>
-                <div className="my-1 border-t border-slate-100" />
+                <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
                 <button
                   type="button"
                   onClick={() => {
                     setShowExportMenu(false);
                     setShowReportModal(true);
                   }}
-                  className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-50"
+                  className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-50 dark:text-slate-200 dark:hover:bg-slate-800"
                 >
-                  <Printer className="h-4 w-4 text-slate-700 shrink-0" />
+                  <Printer className="h-4 w-4 text-slate-700 dark:text-slate-300 shrink-0" />
                   <div>
-                    <p className="font-semibold text-slate-900">Print / Save PDF</p>
-                    <p className="text-[10px] text-slate-500">Board-ready formatted report</p>
+                    <p className="font-semibold text-slate-900 dark:text-slate-100">Print / Save PDF</p>
+                    <p className="text-[10px] text-slate-500 dark:text-slate-400">Board-ready formatted report</p>
                   </div>
                 </button>
               </div>
@@ -570,7 +570,7 @@ export const OverviewModule: React.FC<OverviewModuleProps> = ({
             type="button"
             disabled={briefingLoading}
             onClick={() => void handleGenerateBriefing()}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-blue-700 disabled:opacity-60 whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-blue-700 disabled:opacity-60 whitespace-nowrap dark:bg-blue-600 dark:hover:bg-blue-500"
           >
             {briefingLoading ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -605,17 +605,17 @@ export const OverviewModule: React.FC<OverviewModuleProps> = ({
       )}
 
       {/* AI Executive Briefing Card */}
-      <section className="rounded-xl border border-slate-200 bg-white p-5">
+      <section className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
         <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
           <div className="flex items-start gap-2.5">
-            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-blue-50 text-blue-700 border border-blue-200">
+            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-blue-200 bg-blue-50 text-blue-700 dark:border-blue-900/60 dark:bg-blue-950/40 dark:text-blue-400">
               <Sparkles className="h-4 w-4" />
             </div>
             <div>
-              <h2 className="font-display text-sm font-bold text-slate-900">
+              <h2 className="font-display text-sm font-bold text-slate-900 dark:text-slate-100">
                 Gemini AI Executive Briefing
               </h2>
-              <p className="text-xs text-slate-500">
+              <p className="text-xs text-slate-500 dark:text-slate-400">
                 Ask about a priority or dictate a focus note before generating your live business summary.
               </p>
             </div>
@@ -627,7 +627,7 @@ export const OverviewModule: React.FC<OverviewModuleProps> = ({
               value={focusNote}
               onChange={(e) => setFocusNote(e.target.value)}
               placeholder="Optional focus (e.g. overdue invoices & closing hot deals)..."
-              className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:bg-white focus:outline-none"
+              className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:bg-slate-800"
             />
             <VoiceRecorderButton
               variant="compact"
@@ -743,46 +743,46 @@ export const OverviewModule: React.FC<OverviewModuleProps> = ({
 
       {/* Top 4 KPI Cards */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <div className="rounded-xl border border-slate-200 bg-white p-5">
+        <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-slate-500">Total Active Workflows</span>
-            <GitBranch className="h-4 w-4 text-blue-600" />
+            <span className="text-xs font-medium text-slate-500 dark:text-slate-400">Total Active Workflows</span>
+            <GitBranch className="h-4 w-4 text-blue-600 dark:text-blue-400" />
           </div>
-          <p className="mt-3 font-mono text-3xl font-semibold text-slate-900 tabular-nums">
+          <p className="mt-3 font-mono text-3xl font-semibold text-slate-900 tabular-nums dark:text-slate-100">
             {activeWorkflows.length}
           </p>
-          <p className="mt-2 text-xs text-slate-500">
-            <span className="font-medium text-slate-700 tabular-nums">{workflows.length} total</span>
+          <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
+            <span className="font-medium text-slate-700 tabular-nums dark:text-slate-300">{workflows.length} total</span>
             {' · '}
             <span className="tabular-nums">{totalRunsThisMonth.toLocaleString()} runs / mo</span>
           </p>
         </div>
 
-        <div className="rounded-xl border border-slate-200 bg-white p-5">
+        <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-slate-500">Pipeline Value</span>
-            <Users className="h-4 w-4 text-blue-600" />
+            <span className="text-xs font-medium text-slate-500 dark:text-slate-400">Pipeline Value</span>
+            <Users className="h-4 w-4 text-blue-600 dark:text-blue-400" />
           </div>
-          <p className="mt-3 font-mono text-3xl font-semibold text-slate-900 tabular-nums">
+          <p className="mt-3 font-mono text-3xl font-semibold text-slate-900 tabular-nums dark:text-slate-100">
             {formatCurrency(totalPipelineValue)}
           </p>
-          <p className="mt-2 text-xs text-slate-500">
-            <span className="font-medium text-rose-700 tabular-nums">{hotLeadsCount} Hot</span>
+          <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
+            <span className="font-medium text-rose-700 tabular-nums dark:text-rose-400">{hotLeadsCount} Hot</span>
             {' · '}
             <span className="tabular-nums">{leads.length} total leads</span>
           </p>
         </div>
 
-        <div className="rounded-xl border border-slate-200 bg-white p-5">
+        <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-slate-500">Hours Saved ({TIMEFRAME_META[timeframe].shortLabel})</span>
-            <Clock className="h-4 w-4 text-emerald-600" />
+            <span className="text-xs font-medium text-slate-500 dark:text-slate-400">Hours Saved ({TIMEFRAME_META[timeframe].shortLabel})</span>
+            <Clock className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
           </div>
-          <p className="mt-3 font-mono text-3xl font-semibold text-slate-900 tabular-nums">
+          <p className="mt-3 font-mono text-3xl font-semibold text-slate-900 tabular-nums dark:text-slate-100">
             {totalHoursPeriod}
           </p>
-          <p className="mt-2 text-xs text-slate-500">
-            <span className="font-medium text-emerald-700 tabular-nums">
+          <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
+            <span className="font-medium text-emerald-700 tabular-nums dark:text-emerald-400">
               Est. {formatCurrency(totalHoursPeriod * 50)}
             </span>
             {' · '}
@@ -790,16 +790,16 @@ export const OverviewModule: React.FC<OverviewModuleProps> = ({
           </p>
         </div>
 
-        <div className="rounded-xl border border-slate-200 bg-white p-5">
+        <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-slate-500">Automated Revenue</span>
-            <DollarSign className="h-4 w-4 text-emerald-600" />
+            <span className="text-xs font-medium text-slate-500 dark:text-slate-400">Automated Revenue</span>
+            <DollarSign className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
           </div>
-          <p className="mt-3 font-mono text-3xl font-semibold text-slate-900 tabular-nums">
+          <p className="mt-3 font-mono text-3xl font-semibold text-slate-900 tabular-nums dark:text-slate-100">
             {formatCurrency(automatedRevenue)}
           </p>
-          <p className="mt-2 text-xs text-slate-500">
-            <span className="font-medium text-emerald-700 tabular-nums">
+          <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
+            <span className="font-medium text-emerald-700 tabular-nums dark:text-emerald-400">
               {collectionRate}% collected
             </span>
             {' · '}
@@ -811,13 +811,13 @@ export const OverviewModule: React.FC<OverviewModuleProps> = ({
       {/* Interactive Charts Row */}
       <div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
         {/* Automation Velocity & Hours Saved ComposedChart */}
-        <div className="rounded-xl border border-slate-200 bg-white p-6">
+        <div className="rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
-              <h2 className="font-display text-base font-semibold text-slate-900">
+              <h2 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
                 Automation Velocity & Hours Saved
               </h2>
-              <p className="mt-0.5 text-xs text-slate-500">
+              <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
                 {totalRunsPeriod.toLocaleString()} executions · {totalHoursPeriod} hrs reclaimed ({TIMEFRAME_META[timeframe].label})
               </p>
             </div>
@@ -918,26 +918,26 @@ export const OverviewModule: React.FC<OverviewModuleProps> = ({
         </div>
 
         {/* Revenue & Pipeline Breakdown BarChart */}
-        <div className="rounded-xl border border-slate-200 bg-white p-6">
+        <div className="rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
-              <h2 className="font-display text-base font-semibold text-slate-900">
+              <h2 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
                 {breakdownView === 'pipeline' ? 'CRM Pipeline by Stage' : 'Invoice Cashflow Status'}
               </h2>
-              <p className="mt-0.5 text-xs text-slate-500">
+              <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
                 {breakdownView === 'pipeline'
                   ? `${leads.length} active deals totaling ${formatCurrency(totalPipelineValue)}`
                   : `${invoices.length} invoices totaling ${formatCurrency(totalInvoiced)} (${collectionRate}% collected)`}
               </p>
             </div>
-            <div className="inline-flex rounded-lg bg-slate-100 p-0.5">
+            <div className="inline-flex rounded-lg bg-slate-100 p-0.5 dark:bg-slate-800">
               <button
                 type="button"
                 onClick={() => setBreakdownView('pipeline')}
                 className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors ${
                   breakdownView === 'pipeline'
-                    ? 'bg-white text-slate-900 shadow-sm'
-                    : 'text-slate-600 hover:text-slate-900'
+                    ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-700 dark:text-slate-100'
+                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
                 }`}
               >
                 Pipeline
@@ -947,8 +947,8 @@ export const OverviewModule: React.FC<OverviewModuleProps> = ({
                 onClick={() => setBreakdownView('invoices')}
                 className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors ${
                   breakdownView === 'invoices'
-                    ? 'bg-white text-slate-900 shadow-sm'
-                    : 'text-slate-600 hover:text-slate-900'
+                    ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-700 dark:text-slate-100'
+                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
                 }`}
               >
                 Invoices
@@ -1005,13 +1005,13 @@ export const OverviewModule: React.FC<OverviewModuleProps> = ({
       {/* Revenue & Lead Conversion Trends Row */}
       <div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
         {/* Revenue Trend ComposedChart */}
-        <div className="rounded-xl border border-slate-200 bg-white p-6">
+        <div className="rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
-              <h2 className="font-display text-base font-semibold text-slate-900">
+              <h2 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
                 Revenue Trend
               </h2>
-              <p className="mt-0.5 text-xs text-slate-500">
+              <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
                 {formatCurrency(
                   revenueTrendData.reduce(
                     (acc, p) => acc + p.collectedRevenue + p.workflowRevenue,
@@ -1143,27 +1143,27 @@ export const OverviewModule: React.FC<OverviewModuleProps> = ({
         </div>
 
         {/* Lead Conversion Trend & Source Breakdown */}
-        <div className="rounded-xl border border-slate-200 bg-white p-6">
+        <div className="rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
-              <h2 className="font-display text-base font-semibold text-slate-900">
+              <h2 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
                 {conversionView === 'trend' ? 'Lead Conversion Trend' : 'Leads by Source'}
               </h2>
-              <p className="mt-0.5 text-xs text-slate-500">
+              <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
                 {conversionView === 'trend'
                   ? `Avg ${avgConversionRate}% conversion rate (${TIMEFRAME_META[timeframe].label})`
                   : `${leads.length} leads across ${leadSourceData.length} acquisition channels`}
               </p>
             </div>
 
-            <div className="inline-flex rounded-lg bg-slate-100 p-0.5">
+            <div className="inline-flex rounded-lg bg-slate-100 p-0.5 dark:bg-slate-800">
               <button
                 type="button"
                 onClick={() => setConversionView('trend')}
                 className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors ${
                   conversionView === 'trend'
-                    ? 'bg-white text-slate-900 shadow-sm'
-                    : 'text-slate-600 hover:text-slate-900'
+                    ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-700 dark:text-slate-100'
+                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
                 }`}
               >
                 Conversion
@@ -1173,8 +1173,8 @@ export const OverviewModule: React.FC<OverviewModuleProps> = ({
                 onClick={() => setConversionView('sources')}
                 className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors ${
                   conversionView === 'sources'
-                    ? 'bg-white text-slate-900 shadow-sm'
-                    : 'text-slate-600 hover:text-slate-900'
+                    ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-700 dark:text-slate-100'
+                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
                 }`}
               >
                 Sources
@@ -1283,13 +1283,13 @@ export const OverviewModule: React.FC<OverviewModuleProps> = ({
 
       {/* Bottom Split: Filterable Activity Log + Draggable Action Queue & Executive Voice Notes */}
       <div className="grid grid-cols-1 gap-6 xl:grid-cols-3">
-        <div className="rounded-xl border border-slate-200 bg-white xl:col-span-2">
-          <div className="flex flex-col gap-3 border-b border-slate-100 px-6 py-4 sm:flex-row sm:items-center sm:justify-between">
+        <div className="rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900 xl:col-span-2">
+          <div className="flex flex-col gap-3 border-b border-slate-100 px-6 py-4 dark:border-slate-800 sm:flex-row sm:items-center sm:justify-between">
             <div>
-              <h2 className="font-display text-base font-semibold text-slate-900">
+              <h2 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
                 Recent Activity Log
               </h2>
-              <p className="text-xs text-slate-500">Live updates across workflows, inbox, CRM, and billing</p>
+              <p className="text-xs text-slate-500 dark:text-slate-400">Live updates across workflows, inbox, CRM, and billing</p>
             </div>
             <div className="flex flex-wrap items-center gap-1">
               {ACTIVITY_FILTERS.map((mod) => (
@@ -1299,8 +1299,8 @@ export const OverviewModule: React.FC<OverviewModuleProps> = ({
                   onClick={() => setActivityFilter(mod)}
                   className={`rounded-md px-2 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap ${
                     activityFilter === mod
-                      ? 'bg-slate-900 text-white'
-                      : 'bg-slate-100 text-slate-600 hover:text-slate-900'
+                      ? 'bg-slate-900 text-white dark:bg-blue-600'
+                      : 'bg-slate-100 text-slate-600 hover:text-slate-900 dark:bg-slate-800 dark:text-slate-400 dark:hover:text-slate-100'
                   }`}
                 >
                   {mod}
@@ -1311,30 +1311,30 @@ export const OverviewModule: React.FC<OverviewModuleProps> = ({
 
           {filteredActivities.length === 0 ? (
             <div className="px-6 py-12 text-center">
-              <p className="text-sm font-medium text-slate-700">No matching events logged</p>
-              <p className="mt-1 text-xs text-slate-500">
+              <p className="text-sm font-medium text-slate-700 dark:text-slate-300">No matching events logged</p>
+              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
                 Switch module filters or take an action inside workflows, CRM, or billing.
               </p>
             </div>
           ) : (
-            <div className="divide-y divide-slate-100">
+            <div className="divide-y divide-slate-100 dark:divide-slate-800">
               {filteredActivities.slice(0, 8).map((act) => (
                 <div
                   key={act.id}
-                  className="flex flex-col justify-between gap-2 px-6 py-3.5 transition-colors hover:bg-slate-50/70 sm:flex-row sm:items-center"
+                  className="flex flex-col justify-between gap-2 px-6 py-3.5 transition-colors hover:bg-slate-50/70 dark:hover:bg-slate-800/50 sm:flex-row sm:items-center"
                 >
                   <div className="min-w-0">
-                    <p className="text-sm font-medium text-slate-900">{act.title}</p>
-                    <p className="mt-0.5 text-xs text-slate-600">{act.detail}</p>
+                    <p className="text-sm font-medium text-slate-900 dark:text-slate-100">{act.title}</p>
+                    <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-400">{act.detail}</p>
                   </div>
-                  <div className="flex shrink-0 items-center gap-2 text-xs text-slate-500">
-                    <span className="font-medium text-slate-700">{act.module}</span>
+                  <div className="flex shrink-0 items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+                    <span className="font-medium text-slate-700 dark:text-slate-300">{act.module}</span>
                     <span aria-hidden="true">·</span>
                     <span
                       className={
                         act.outcome === 'AI Reply'
-                          ? 'font-medium text-blue-700'
-                          : 'font-medium text-emerald-700'
+                          ? 'font-medium text-blue-700 dark:text-blue-400'
+                          : 'font-medium text-emerald-700 dark:text-emerald-400'
                       }
                     >
                       {act.outcome}
@@ -1350,13 +1350,13 @@ export const OverviewModule: React.FC<OverviewModuleProps> = ({
 
         {/* Right Column: Draggable Priority Action Queue + Voice Scratchpad */}
         <div className="space-y-6">
-          <div className="rounded-xl border border-slate-200 bg-white p-5">
+          <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
             <div className="flex items-start justify-between gap-2">
               <div>
-                <h2 className="font-display text-base font-semibold text-slate-900">
+                <h2 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
                   Priority Action Queue
                 </h2>
-                <p className="mt-0.5 text-xs text-slate-500">
+                <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
                   Drag handles to reorder your daily focus
                 </p>
               </div>
@@ -1364,7 +1364,7 @@ export const OverviewModule: React.FC<OverviewModuleProps> = ({
                 type="button"
                 title="Reset default priority order"
                 onClick={() => setQueueOrder(DEFAULT_QUEUE_ORDER)}
-                className="rounded-md p-1.5 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700"
+                className="rounded-md p-1.5 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
               >
                 <RotateCcw className="h-3.5 w-3.5" />
               </button>
@@ -1407,29 +1407,29 @@ export const OverviewModule: React.FC<OverviewModuleProps> = ({
                     }}
                     className={`group flex items-center justify-between gap-2 rounded-lg border px-2.5 py-2.5 transition-all ${
                       isDragging
-                        ? 'opacity-45 border-blue-300 bg-blue-50'
+                        ? 'opacity-45 border-blue-300 bg-blue-50 dark:border-blue-700 dark:bg-blue-950/50'
                         : isDragOver
-                          ? 'border-blue-500 bg-blue-50/70'
-                          : 'border-slate-200 bg-slate-50/40 hover:bg-slate-50'
+                          ? 'border-blue-500 bg-blue-50/70 dark:bg-blue-950/40'
+                          : 'border-slate-200 bg-slate-50/40 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-800/40 dark:hover:bg-slate-800'
                     }`}
                   >
                     <div className="flex min-w-0 items-center gap-2">
                       <span
-                        className="cursor-grab text-slate-400 hover:text-slate-700 active:cursor-grabbing"
+                        className="cursor-grab text-slate-400 hover:text-slate-700 active:cursor-grabbing dark:hover:text-slate-200"
                         aria-hidden="true"
                       >
                         <GripVertical className="h-4 w-4" />
                       </span>
                       <div className="min-w-0">
                         <div className="flex items-center gap-1.5">
-                          <p className="truncate text-xs font-semibold text-slate-900">
+                          <p className="truncate text-xs font-semibold text-slate-900 dark:text-slate-100">
                             {item.label}
                           </p>
                           {item.urgent && (
                             <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-rose-500" />
                           )}
                         </div>
-                        <p className="truncate text-[11px] text-slate-500">{item.meta}</p>
+                        <p className="truncate text-[11px] text-slate-500 dark:text-slate-400">{item.meta}</p>
                       </div>
                     </div>
 
@@ -1440,7 +1440,7 @@ export const OverviewModule: React.FC<OverviewModuleProps> = ({
                           disabled={index === 0}
                           aria-label={`Move ${item.label} up`}
                           onClick={() => moveQueueByOffset(id, -1)}
-                          className="rounded p-0.5 text-slate-400 hover:bg-slate-200 hover:text-slate-700 disabled:opacity-30"
+                          className="rounded p-0.5 text-slate-400 hover:bg-slate-200 hover:text-slate-700 disabled:opacity-30 dark:hover:bg-slate-700 dark:hover:text-slate-200"
                         >
                           <ArrowUp className="h-2.5 w-2.5" />
                         </button>
@@ -1449,7 +1449,7 @@ export const OverviewModule: React.FC<OverviewModuleProps> = ({
                           disabled={index === queueOrder.length - 1}
                           aria-label={`Move ${item.label} down`}
                           onClick={() => moveQueueByOffset(id, 1)}
-                          className="rounded p-0.5 text-slate-400 hover:bg-slate-200 hover:text-slate-700 disabled:opacity-30"
+                          className="rounded p-0.5 text-slate-400 hover:bg-slate-200 hover:text-slate-700 disabled:opacity-30 dark:hover:bg-slate-700 dark:hover:text-slate-200"
                         >
                           <ArrowDown className="h-2.5 w-2.5" />
                         </button>
@@ -1457,7 +1457,7 @@ export const OverviewModule: React.FC<OverviewModuleProps> = ({
                       <button
                         type="button"
                         onClick={() => onNavigate(item.module)}
-                        className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 transition-colors hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700 whitespace-nowrap"
+                        className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 transition-colors hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700 whitespace-nowrap dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:border-blue-600 dark:hover:bg-blue-950/40 dark:hover:text-blue-300"
                       >
                         {item.action}
                         <ArrowRight className="h-2.5 w-2.5" />
@@ -1470,13 +1470,13 @@ export const OverviewModule: React.FC<OverviewModuleProps> = ({
           </div>
 
           {/* Executive Voice Scratchpad */}
-          <div className="rounded-xl border border-slate-200 bg-white p-5">
+          <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
             <div className="mb-2 flex items-center justify-between gap-2">
               <div>
-                <h3 className="font-display text-sm font-semibold text-slate-900">
+                <h3 className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
                   Executive Scratchpad
                 </h3>
-                <p className="text-[11px] text-slate-500">Dictate or jot priorities (auto-saved)</p>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">Dictate or jot priorities (auto-saved)</p>
               </div>
               <VoiceRecorderButton
                 variant="inline"
@@ -1492,8 +1492,8 @@ export const OverviewModule: React.FC<OverviewModuleProps> = ({
             </div>
 
             {noteVoiceError && (
-              <div className="mb-2 flex items-start gap-1.5 rounded-lg border border-red-200 bg-red-50 px-2.5 py-1.5 text-[11px] text-red-700">
-                <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-red-600" />
+              <div className="mb-2 flex items-start gap-1.5 rounded-lg border border-red-200 bg-red-50 px-2.5 py-1.5 text-[11px] text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300">
+                <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-red-600 dark:text-red-400" />
                 <span>{noteVoiceError}</span>
               </div>
             )}
@@ -1503,7 +1503,7 @@ export const OverviewModule: React.FC<OverviewModuleProps> = ({
               value={execNotes}
               onChange={(e) => setExecNotes(e.target.value)}
               placeholder="Capture quick voice reminders or quarterly priorities..."
-              className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs leading-relaxed text-slate-800 placeholder:text-slate-400 focus:border-blue-500 focus:bg-white focus:outline-none"
+              className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs leading-relaxed text-slate-800 placeholder:text-slate-400 focus:border-blue-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:bg-slate-800"
             />
           </div>
         </div>

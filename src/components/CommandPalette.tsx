@@ -3,13 +3,16 @@ import {
   ArrowRight,
   GitBranch,
   Globe,
+  Keyboard,
   LayoutDashboard,
   Megaphone,
   MessageSquareMore,
+  Moon,
   ReceiptText,
   Search,
   Settings,
   Sparkles,
+  Sun,
   TrendingUp,
 } from 'lucide-react';
 import { computeInvoiceTotal, formatCurrency } from '../data/demoData';
@@ -26,6 +29,9 @@ interface CommandPaletteProps {
   onNavigateModule: (module: DashboardModule) => void;
   onOpenAiWorkflowBuilder: () => void;
   onSwitchToLanding: () => void;
+  onOpenShortcuts?: () => void;
+  theme?: 'light' | 'dark';
+  onToggleTheme?: () => void;
   onToggleDemoMode: () => void;
   demoMode: boolean;
 }
@@ -50,6 +56,9 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   onNavigateModule,
   onOpenAiWorkflowBuilder,
   onSwitchToLanding,
+  onOpenShortcuts,
+  theme = 'light',
+  onToggleTheme,
   onToggleDemoMode,
   demoMode,
 }) => {
@@ -83,6 +92,30 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         icon: LayoutDashboard,
         action: onToggleDemoMode,
       },
+      ...(onOpenShortcuts
+        ? [
+            {
+              id: 'act-shortcuts',
+              group: 'Quick Actions',
+              title: 'Keyboard Shortcuts',
+              subtitle: 'View all workspace shortcuts (press ?)',
+              icon: Keyboard,
+              action: onOpenShortcuts,
+            },
+          ]
+        : []),
+      ...(onToggleTheme
+        ? [
+            {
+              id: 'act-theme',
+              group: 'Quick Actions',
+              title: theme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode',
+              subtitle: 'Toggle workspace appearance across all modules',
+              icon: theme === 'dark' ? Sun : Moon,
+              action: onToggleTheme,
+            },
+          ]
+        : []),
       {
         id: 'act-landing',
         group: 'Quick Actions',
@@ -155,6 +188,9 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     onNavigateModule,
     onOpenAiWorkflowBuilder,
     onSwitchToLanding,
+    onOpenShortcuts,
+    theme,
+    onToggleTheme,
     onToggleDemoMode,
   ]);
 
@@ -200,8 +236,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   return (
     <div className="fixed inset-0 z-50 flex items-start justify-center p-4 pt-[12vh]" role="dialog" aria-modal="true" aria-label="Global search and quick actions">
       <div className="fixed inset-0 bg-slate-950/50 backdrop-blur-[1px]" onClick={onClose} aria-hidden="true" />
-      <div className="relative z-10 w-full max-w-xl overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
-        <div className="flex items-center gap-3 border-b border-slate-200 px-4 py-3.5">
+      <div className="relative z-10 w-full max-w-xl overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-700 dark:bg-slate-900">
+        <div className="flex items-center gap-3 border-b border-slate-200 px-4 py-3.5 dark:border-slate-800">
           <Search className="h-4 w-4 text-slate-400 shrink-0" />
           <input
             ref={inputRef}
@@ -209,9 +245,9 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Search workflows, leads, invoices, modules, or actions..."
-            className="flex-1 bg-transparent text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none"
+            className="flex-1 bg-transparent text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none dark:text-slate-100"
           />
-          <kbd className="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-mono text-[10px] text-slate-500">
+          <kbd className="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-mono text-[10px] text-slate-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-400">
             ESC
           </kbd>
         </div>

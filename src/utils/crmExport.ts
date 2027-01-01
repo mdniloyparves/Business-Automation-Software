@@ -51,6 +51,48 @@ export function buildCsvBlob(
   return new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
 }
 
+export interface CsvReportSection {
+  title: string;
+  headers: string[];
+  rows: (string | number)[][];
+  summaryRow?: (string | number)[];
+}
+
+export function buildMultiSectionCsvBlob(
+  reportTitle: string,
+  metadataRows: (string | number)[][],
+  sections: CsvReportSection[],
+  sanitizeFormulas = true
+): Blob {
+  const lines: string[] = [];
+  const pushRow = (cells: (string | number)[], sanitize = sanitizeFormulas) => {
+    lines.push(cells.map((cell) => escapeCsvCell(cell, sanitize)).join(','));
+  };
+
+  pushRow([reportTitle], false);
+  for (const meta of metadataRows) {
+    pushRow(meta, false);
+  }
+
+  for (const section of sections) {
+    lines.push('');
+    pushRow([`=== ${section.title.toUpperCase()} ===`], false);
+    if (section.headers.length > 0) {
+      pushRow(section.headers, false);
+    }
+    for (const row of section.rows) {
+      pushRow(row, sanitizeFormulas);
+    }
+    if (section.summaryRow && section.summaryRow.length > 0) {
+      pushRow(section.summaryRow, false);
+    }
+  }
+
+  // Prepend UTF-8 BOM and CRLF endings so Excel/Sheets open formatted sections cleanly.
+  const csvContent = `\uFEFF${lines.join('\r\n')}`;
+  return new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+}
+
 function escapeXml(value: string): string {
   return value
     // Strip characters disallowed by XML 1.0

@@ -628,6 +628,772 @@ app.post('/api/ai/inbox-daily-briefing', async (req, res) => {
   }
 });
 
+app.post('/api/ai/pitch-coach/turn', async (req, res) => {
+  try {
+    const body = req.body ?? {};
+    const organizationName =
+      typeof body.organizationName === 'string'
+        ? sanitizePlainText(body.organizationName, 120)
+        : 'Business Automation Software';
+    const scenario =
+      typeof body.scenario === 'string'
+        ? sanitizePlainText(body.scenario, 60)
+        : 'Discovery Call';
+    const difficulty =
+      typeof body.difficulty === 'string'
+        ? sanitizePlainText(body.difficulty, 60)
+        : 'Skeptical Buyer';
+    const goal =
+      typeof body.goal === 'string' ? sanitizePlainText(body.goal, 240) : '';
+    const repMessage =
+      typeof body.repMessage === 'string' ? sanitizePlainText(body.repMessage, 1200) : '';
+    const currentBuyIn =
+      typeof body.currentBuyIn === 'number' && Number.isFinite(body.currentBuyIn)
+        ? Math.max(0, Math.min(100, Math.round(body.currentBuyIn)))
+        : 45;
+
+    const leadObj =
+      body.lead && typeof body.lead === 'object' ? (body.lead as Record<string, unknown>) : null;
+    const prospectName = leadObj?.name
+      ? sanitizePlainText(String(leadObj.name), 100)
+      : 'Jordan Patel';
+    const prospectCompany = leadObj?.company
+      ? sanitizePlainText(String(leadObj.company), 120)
+      : 'Northstar Ops';
+    const prospectStage = leadObj?.stage
+      ? sanitizePlainText(String(leadObj.stage), 60)
+      : 'Discovery';
+    const prospectScore = leadObj?.score
+      ? sanitizePlainText(String(leadObj.score), 30)
+      : 'Warm';
+    const prospectValue = leadObj?.value ? sanitizePlainText(String(leadObj.value), 40) : '';
+    const prospectNotes = leadObj?.notes
+      ? sanitizePlainText(String(leadObj.notes), 500)
+      : '';
+    const prospectSource = leadObj?.source
+      ? sanitizePlainText(String(leadObj.source), 60)
+      : 'Inbound';
+
+    const rawTranscript = Array.isArray(body.transcript) ? body.transcript.slice(-16) : [];
+    const formattedTranscript = rawTranscript
+      .map((entry: Record<string, unknown>) => {
+        const speaker = entry.role === 'rep' ? 'Sales Rep' : `${prospectName} (Prospect)`;
+        const text = sanitizePlainText(String(entry.text ?? ''), 600);
+        return text ? `${speaker}: ${text}` : '';
+      })
+      .filter(Boolean)
+      .join('\n');
+
+    const isOpeningTurn = !repMessage;
+
+    const personaToneGuide =
+      difficulty === 'Warm & Curious'
+        ? 'Be friendly, open-minded, and genuinely curious, though still ask practical business questions about rollout, team adoption, and ROI.'
+        : difficulty === 'Tough Procurement'
+          ? 'Be blunt, time-pressed, analytical, and skeptical of vague buzzwords. Push hard on total cost, security, switching risk, and measurable payback.'
+          : 'Be busy, polite but guarded, and mildly skeptical. Raise realistic objections (time, budget, existing tools, or proof) until the rep earns trust with specific answers.';
+
+    const ai = getGeminiClient();
+    const interaction = await ai.interactions.create({
+      model: INBOX_BRIEFING_MODEL,
+      system_instruction:
+        `You are simulating a live B2B phone call as "${prospectName}" from "${prospectCompany}" speaking with a sales rep from "${organizationName}". ` +
+        `Scenario: ${scenario}. Buyer persona: ${difficulty}. ${personaToneGuide} ` +
+        `Keep your spoken prospect reply natural, realistic, and concise (1 to 3 sentences — sound like a real human on a call, never like a chatbot or bullet list). ` +
+        `Also act as an expert hidden sales coach evaluating the rep's latest line honestly (if present). ` +
+        `Adjust buyInLevel (0-100) fairly based on how well the rep listened, addressed your concern, showed specific value, and respected your time.`,
+      input:
+        `Prospect CRM Context:\n` +
+        `- Name: ${prospectName}\n` +
+        `- Company: ${prospectCompany}\n` +
+        `- Pipeline Stage: ${prospectStage}\n` +
+        `- Lead Temperature: ${prospectScore}\n` +
+        `- Deal Size: ${prospectValue || 'Not specified'}\n` +
+        `- Source: ${prospectSource}\n` +
+        (prospectNotes ? `- Notes: ${prospectNotes}\n` : '') +
+        (goal ? `- Rep Call Objective: ${goal}\n` : '') +
+        `- Current Buy-In Level: ${currentBuyIn}/100\n\n` +
+        (formattedTranscript ? `Transcript so far:\n${formattedTranscript}\n\n` : '') +
+        (isOpeningTurn
+          ? `Start the simulated call right now with ${prospectName} picking up the phone and setting up the ${scenario} naturally. Because the rep has not spoken yet, set liveFeedback.score to 0, tone to "Opening", tip to one crisp opener cue, and objectionStatus to "Open".`
+          : `Sales Rep just said:\n"${repMessage}"\n\nRespond IN CHARACTER as ${prospectName}, update mood/buyInLevel/objectionTag, score the rep's latest line from 1-10 in liveFeedback, and provide 2-3 short suggested response angles for the rep's next turn.`),
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: {
+          type: 'object',
+          properties: {
+            prospectReply: {
+              type: 'string',
+              description: 'Natural 1-3 sentence spoken response from the prospect.',
+            },
+            mood: {
+              type: 'string',
+              enum: ['Interested', 'Neutral', 'Skeptical', 'Guarded', 'Convinced'],
+            },
+            buyInLevel: {
+              type: 'integer',
+              description: 'Updated prospect buy-in score from 0 to 100.',
+            },
+            objectionTag: {
+              type: 'string',
+              description:
+                'Short 2-4 word label for the current focus or objection (e.g. Budget Pushback, Proof Needed, Timing Delay, Ready to Advance).',
+            },
+            liveFeedback: {
+              type: 'object',
+              properties: {
+                score: {
+                  type: 'integer',
+                  description: '1-10 score for the rep line (0 on opening turn).',
+                },
+                tone: {
+                  type: 'string',
+                  description: '1-2 word label describing rep delivery (e.g. Consultative, Pushy, Vague, Crisp).',
+                },
+                tip: {
+                  type: 'string',
+                  description: 'One concise, actionable coaching tip (max 18 words).',
+                },
+                objectionStatus: {
+                  type: 'string',
+                  enum: ['Resolved', 'Open', 'Escalated'],
+                },
+              },
+              required: ['score', 'tone', 'tip', 'objectionStatus'],
+            },
+            suggestedAngles: {
+              type: 'array',
+              items: { type: 'string' },
+              description: '2-3 crisp short talking points the rep could say next (each max 16 words).',
+            },
+          },
+          required: [
+            'prospectReply',
+            'mood',
+            'buyInLevel',
+            'objectionTag',
+            'liveFeedback',
+            'suggestedAngles',
+          ],
+        },
+      },
+      store: false,
+    });
+
+    const rawText = interaction.output_text?.trim() || '';
+    if (!rawText) {
+      res.status(502).json({ error: 'Gemini returned an empty Sales Pitch Coach response.' });
+      return;
+    }
+
+    const parsed = JSON.parse(rawText);
+    const validMoods = ['Interested', 'Neutral', 'Skeptical', 'Guarded', 'Convinced'];
+    const validObjStatuses = ['Resolved', 'Open', 'Escalated'];
+
+    res.json({
+      prospectReply:
+        typeof parsed.prospectReply === 'string' && parsed.prospectReply.trim()
+          ? parsed.prospectReply.trim()
+          : 'Hey, I have a few minutes before my next meeting—what did you want to walk through?',
+      mood: validMoods.includes(parsed.mood) ? parsed.mood : 'Neutral',
+      buyInLevel:
+        typeof parsed.buyInLevel === 'number' && Number.isFinite(parsed.buyInLevel)
+          ? Math.max(0, Math.min(100, Math.round(parsed.buyInLevel)))
+          : currentBuyIn,
+      objectionTag:
+        typeof parsed.objectionTag === 'string' && parsed.objectionTag.trim()
+          ? parsed.objectionTag.trim().slice(0, 40)
+          : 'Open',
+      liveFeedback: isOpeningTurn
+        ? null
+        : {
+            score:
+              typeof parsed.liveFeedback?.score === 'number' &&
+              Number.isFinite(parsed.liveFeedback.score)
+                ? Math.max(1, Math.min(10, Math.round(parsed.liveFeedback.score)))
+                : 6,
+            tone:
+              typeof parsed.liveFeedback?.tone === 'string'
+                ? parsed.liveFeedback.tone.slice(0, 32)
+                : 'Balanced',
+            tip:
+              typeof parsed.liveFeedback?.tip === 'string'
+                ? parsed.liveFeedback.tip
+                : 'Tie your next point to a concrete metric or question.',
+            objectionStatus: validObjStatuses.includes(parsed.liveFeedback?.objectionStatus)
+              ? parsed.liveFeedback.objectionStatus
+              : 'Open',
+          },
+      suggestedAngles: Array.isArray(parsed.suggestedAngles)
+        ? parsed.suggestedAngles
+            .filter((s: unknown): s is string => typeof s === 'string' && s.trim().length > 0)
+            .slice(0, 3)
+        : [],
+      model: INBOX_BRIEFING_MODEL,
+    });
+  } catch (error) {
+    const { status, message } = getFriendlyGeminiError(error, INBOX_BRIEFING_MODEL);
+    res.status(status).json({ error: message });
+  }
+});
+
+app.post('/api/ai/pitch-coach/scorecard', async (req, res) => {
+  try {
+    const body = req.body ?? {};
+    const organizationName =
+      typeof body.organizationName === 'string'
+        ? sanitizePlainText(body.organizationName, 120)
+        : 'Business Automation Software';
+    const scenario =
+      typeof body.scenario === 'string'
+        ? sanitizePlainText(body.scenario, 60)
+        : 'Discovery Call';
+    const difficulty =
+      typeof body.difficulty === 'string'
+        ? sanitizePlainText(body.difficulty, 60)
+        : 'Skeptical Buyer';
+    const goal =
+      typeof body.goal === 'string' ? sanitizePlainText(body.goal, 240) : '';
+    const finalBuyIn =
+      typeof body.buyInLevel === 'number' && Number.isFinite(body.buyInLevel)
+        ? Math.max(0, Math.min(100, Math.round(body.buyInLevel)))
+        : 50;
+
+    const leadObj =
+      body.lead && typeof body.lead === 'object' ? (body.lead as Record<string, unknown>) : null;
+    const prospectName = leadObj?.name
+      ? sanitizePlainText(String(leadObj.name), 100)
+      : 'Prospect';
+    const prospectCompany = leadObj?.company
+      ? sanitizePlainText(String(leadObj.company), 120)
+      : 'Target Company';
+    const prospectValue = leadObj?.value ? sanitizePlainText(String(leadObj.value), 40) : '';
+
+    const rawTranscript = Array.isArray(body.transcript) ? body.transcript.slice(-24) : [];
+    const repTurns = rawTranscript.filter(
+      (entry: Record<string, unknown>) => entry.role === 'rep' && String(entry.text ?? '').trim()
+    );
+    if (repTurns.length === 0) {
+      res.status(400).json({
+        error: 'Send at least one pitch response before ending and scoring the call.',
+      });
+      return;
+    }
+
+    const formattedTranscript = rawTranscript
+      .map((entry: Record<string, unknown>) => {
+        const speaker = entry.role === 'rep' ? 'Sales Rep' : `${prospectName} (Prospect)`;
+        const text = sanitizePlainText(String(entry.text ?? ''), 600);
+        return text ? `${speaker}: ${text}` : '';
+      })
+      .filter(Boolean)
+      .join('\n');
+
+    const ai = getGeminiClient();
+    const interaction = await ai.interactions.create({
+      model: INBOX_BRIEFING_MODEL,
+      system_instruction:
+        `You are an elite B2B VP of Sales reviewing a recorded roleplay call for "${organizationName}". ` +
+        `Score the sales rep rigorously and fairly based ONLY on the transcript provided. Do not inflate scores for short or generic answers. ` +
+        `Evaluate across exactly 5 dimensions: "Discovery & Listening", "Value Articulation", "Objection Handling", "Tone & Conciseness", and "Next-Step Close".`,
+      input:
+        `Call Metadata:\n` +
+        `- Prospect: ${prospectName} at ${prospectCompany}\n` +
+        `- Deal Size: ${prospectValue || 'Not specified'}\n` +
+        `- Scenario: ${scenario}\n` +
+        `- Buyer Difficulty: ${difficulty}\n` +
+        `- Final Buy-In Level: ${finalBuyIn}/100\n` +
+        (goal ? `- Rep Objective: ${goal}\n` : '') +
+        `\nFull Call Transcript:\n${formattedTranscript}\n\n` +
+        `Return the structured coaching scorecard JSON.`,
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: {
+          type: 'object',
+          properties: {
+            overallScore: { type: 'integer', description: 'Weighted overall call score 0-100.' },
+            grade: { type: 'string', enum: ['A', 'B', 'C', 'D', 'F'] },
+            outcome: {
+              type: 'string',
+              enum: ['Meeting Booked', 'Follow-Up Agreed', 'Needs Work', 'Lost Interest'],
+            },
+            summary: {
+              type: 'string',
+              description: '2-3 crisp executive coaching sentences summarizing call performance.',
+            },
+            dimensions: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  category: { type: 'string' },
+                  score: { type: 'integer', description: '0-100 score.' },
+                  note: { type: 'string', description: '1 concise evidence-based coaching note.' },
+                },
+                required: ['category', 'score', 'note'],
+              },
+            },
+            strengths: {
+              type: 'array',
+              items: { type: 'string' },
+              description: '2-3 specific things the rep did well.',
+            },
+            improvements: {
+              type: 'array',
+              items: { type: 'string' },
+              description: '2-3 concrete, prioritized coaching fixes.',
+            },
+            rewrittenBestLine: {
+              type: 'string',
+              description:
+                'Take the rep’s weakest or most improvable moment and rewrite it into a crisp, high-converting spoken response.',
+            },
+            recommendedNextAction: {
+              type: 'string',
+              description: 'One concrete CRM follow-up step to take with this prospect next.',
+            },
+          },
+          required: [
+            'overallScore',
+            'grade',
+            'outcome',
+            'summary',
+            'dimensions',
+            'strengths',
+            'improvements',
+            'rewrittenBestLine',
+            'recommendedNextAction',
+          ],
+        },
+      },
+      store: false,
+    });
+
+    const rawText = interaction.output_text?.trim() || '';
+    if (!rawText) {
+      res.status(502).json({ error: 'Gemini returned an empty coaching scorecard.' });
+      return;
+    }
+
+    const parsed = JSON.parse(rawText);
+    const overallScore =
+      typeof parsed.overallScore === 'number' && Number.isFinite(parsed.overallScore)
+        ? Math.max(0, Math.min(100, Math.round(parsed.overallScore)))
+        : 60;
+    const validGrades = ['A', 'B', 'C', 'D', 'F'];
+    const inferredGrade =
+      overallScore >= 90
+        ? 'A'
+        : overallScore >= 80
+          ? 'B'
+          : overallScore >= 70
+            ? 'C'
+            : overallScore >= 60
+              ? 'D'
+              : 'F';
+    const validOutcomes = ['Meeting Booked', 'Follow-Up Agreed', 'Needs Work', 'Lost Interest'];
+
+    res.json({
+      overallScore,
+      grade: validGrades.includes(parsed.grade) ? parsed.grade : inferredGrade,
+      outcome: validOutcomes.includes(parsed.outcome) ? parsed.outcome : 'Needs Work',
+      summary: typeof parsed.summary === 'string' ? parsed.summary : '',
+      dimensions: Array.isArray(parsed.dimensions)
+        ? parsed.dimensions.slice(0, 5).map((d: Record<string, unknown>) => ({
+            category: typeof d.category === 'string' ? d.category : 'Skill',
+            score:
+              typeof d.score === 'number' && Number.isFinite(d.score)
+                ? Math.max(0, Math.min(100, Math.round(d.score)))
+                : 60,
+            note: typeof d.note === 'string' ? d.note : '',
+          }))
+        : [],
+      strengths: Array.isArray(parsed.strengths) ? parsed.strengths.slice(0, 4) : [],
+      improvements: Array.isArray(parsed.improvements) ? parsed.improvements.slice(0, 4) : [],
+      rewrittenBestLine:
+        typeof parsed.rewrittenBestLine === 'string' ? parsed.rewrittenBestLine : '',
+      recommendedNextAction:
+        typeof parsed.recommendedNextAction === 'string' ? parsed.recommendedNextAction : '',
+      generatedAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      model: INBOX_BRIEFING_MODEL,
+    });
+  } catch (error) {
+    const { status, message } = getFriendlyGeminiError(error, INBOX_BRIEFING_MODEL);
+    res.status(status).json({ error: message });
+  }
+});
+
+app.post('/api/ai/lead-email-sequence', async (req, res) => {
+  try {
+    const body = req.body ?? {};
+    const organizationName =
+      typeof body.organizationName === 'string'
+        ? sanitizePlainText(body.organizationName, 120)
+        : 'Business Automation Software';
+    const sequenceType =
+      typeof body.sequenceType === 'string'
+        ? sanitizePlainText(body.sequenceType, 60)
+        : 'Follow-Up Sequence';
+    const tone =
+      typeof body.tone === 'string' ? sanitizePlainText(body.tone, 40) : 'Consultative';
+    const stepCount =
+      typeof body.stepCount === 'number' && (body.stepCount === 3 || body.stepCount === 4)
+        ? body.stepCount
+        : 3;
+
+    const lead = body.lead && typeof body.lead === 'object' ? (body.lead as Record<string, unknown>) : null;
+    if (!lead || !lead.name) {
+      res.status(400).json({ error: 'Lead profile data is required to generate an email sequence.' });
+      return;
+    }
+
+    const leadName = sanitizePlainText(String(lead.name), 100);
+    const company = sanitizePlainText(String(lead.company ?? ''), 120);
+    const stage = sanitizePlainText(String(lead.stage ?? 'New Lead'), 50);
+    const score = sanitizePlainText(String(lead.score ?? 'Warm'), 30);
+    const valueLabel = sanitizePlainText(String(lead.valueLabel ?? ''), 40);
+    const source = sanitizePlainText(String(lead.source ?? 'Direct'), 50);
+    const owner = sanitizePlainText(String(lead.owner ?? 'Our Team'), 80);
+    const lastActivity = sanitizePlainText(String(lead.lastActivity ?? ''), 120);
+    const notes = sanitizePlainText(String(lead.notes ?? ''), 1200);
+    const tags = Array.isArray(lead.tags)
+      ? lead.tags.map((t) => sanitizePlainText(String(t), 40)).filter(Boolean).slice(0, 8)
+      : [];
+
+    const recentMessages = Array.isArray(body.recentMessages)
+      ? body.recentMessages.slice(-10).map((m: Record<string, unknown>) => ({
+          sender: sanitizePlainText(String(m.sender ?? 'customer'), 20),
+          channel: sanitizePlainText(String(m.channel ?? 'Chat'), 30),
+          text: sanitizePlainText(String(m.text ?? ''), 300),
+          timestamp: sanitizePlainText(String(m.timestamp ?? ''), 40),
+        }))
+      : [];
+
+    const invoices = Array.isArray(body.invoices)
+      ? body.invoices.slice(0, 5).map((inv: Record<string, unknown>) => ({
+          invoiceNumber: sanitizePlainText(String(inv.invoiceNumber ?? ''), 40),
+          status: sanitizePlainText(String(inv.status ?? ''), 30),
+          dueDate: sanitizePlainText(String(inv.dueDate ?? ''), 30),
+          totalLabel: sanitizePlainText(String(inv.totalLabel ?? ''), 40),
+        }))
+      : [];
+
+    const appointments = Array.isArray(body.appointments)
+      ? body.appointments.slice(0, 5).map((apt: Record<string, unknown>) => ({
+          title: sanitizePlainText(String(apt.title ?? ''), 100),
+          date: sanitizePlainText(String(apt.date ?? ''), 30),
+          status: sanitizePlainText(String(apt.status ?? ''), 30),
+        }))
+      : [];
+
+    const ai = getGeminiClient();
+    const interaction = await ai.interactions.create({
+      model: INBOX_BRIEFING_MODEL,
+      system_instruction:
+        `You are a senior B2B revenue copywriter writing a personalized ${stepCount}-step ${sequenceType} from "${owner}" at "${organizationName}". ` +
+        `Tone: ${tone}. Write crisp, human, high-converting emails (60-120 words each) tailored directly to the prospect's real CRM notes, stage, inbox messages, invoices, and meetings. ` +
+        `Never invent fake quotes, case studies, or facts not present in the payload. Never use spammy buzzwords like "just checking in" or "circle back". ` +
+        `Each step should have a distinct angle advancing the deal from "${stage}" toward the next stage, with realistic day spacing (e.g. Day 1, Day 3, Day 7, Day 12).`,
+      input:
+        `CRM Lead Profile:\n` +
+        `- Name: ${leadName}\n` +
+        `- Company: ${company}\n` +
+        `- Stage: ${stage}\n` +
+        `- Temperature Score: ${score}\n` +
+        `- Deal Value: ${valueLabel || 'Not specified'}\n` +
+        `- Source: ${source}\n` +
+        `- Last Activity: ${lastActivity || 'None'}\n` +
+        (tags.length ? `- Tags: ${tags.join(', ')}\n` : '') +
+        (notes ? `- CRM Notes:\n${notes}\n` : '') +
+        (recentMessages.length
+          ? `\nLinked Inbox Conversation History:\n${JSON.stringify(recentMessages)}\n`
+          : '') +
+        (invoices.length ? `\nLinked Invoices:\n${JSON.stringify(invoices)}\n` : '') +
+        (appointments.length ? `\nLinked Meetings:\n${JSON.stringify(appointments)}\n` : '') +
+        `\nGenerate a ${stepCount}-step ${sequenceType} JSON tailored precisely to this lead.`,
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: {
+          type: 'object',
+          properties: {
+            strategySummary: {
+              type: 'string',
+              description: '1-2 crisp sentences explaining the sequence arc and why it fits this lead stage and history.',
+            },
+            steps: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  stepNumber: { type: 'integer' },
+                  dayOffset: { type: 'integer', description: 'Send day offset starting at 1.' },
+                  timingLabel: { type: 'string', description: 'e.g. Day 1 — Immediate, Day 3 — Morning' },
+                  goal: { type: 'string', description: 'Short purpose of this touchpoint (max 8 words).' },
+                  subject: { type: 'string', description: 'Concise, curiosity-driven email subject line.' },
+                  body: { type: 'string', description: 'Personalized plain-text email body with clean line breaks.' },
+                  cta: { type: 'string', description: 'Low-friction single question CTA.' },
+                },
+                required: [
+                  'stepNumber',
+                  'dayOffset',
+                  'timingLabel',
+                  'goal',
+                  'subject',
+                  'body',
+                  'cta',
+                ],
+              },
+            },
+          },
+          required: ['strategySummary', 'steps'],
+        },
+      },
+      store: false,
+    });
+
+    const rawText = interaction.output_text?.trim() || '';
+    if (!rawText) {
+      res.status(502).json({ error: 'Gemini returned an empty email sequence.' });
+      return;
+    }
+
+    const parsed = JSON.parse(rawText);
+    const steps = Array.isArray(parsed.steps)
+      ? parsed.steps.slice(0, stepCount).map((s: Record<string, unknown>, idx: number) => ({
+          stepNumber: idx + 1,
+          dayOffset:
+            typeof s.dayOffset === 'number' && Number.isFinite(s.dayOffset)
+              ? Math.max(1, Math.round(s.dayOffset))
+              : idx === 0
+                ? 1
+                : idx * 3 + 1,
+          timingLabel:
+            typeof s.timingLabel === 'string' && s.timingLabel.trim()
+              ? s.timingLabel.trim()
+              : `Day ${idx === 0 ? 1 : idx * 3 + 1}`,
+          goal: typeof s.goal === 'string' ? s.goal.trim() : 'Advance conversation',
+          subject: typeof s.subject === 'string' ? s.subject.trim() : `Quick thought for ${company || leadName}`,
+          body: typeof s.body === 'string' ? s.body.trim() : '',
+          cta: typeof s.cta === 'string' ? s.cta.trim() : '',
+          completed: false,
+        }))
+      : [];
+
+    if (steps.length === 0) {
+      res.status(502).json({ error: 'Gemini did not return any sequence email steps.' });
+      return;
+    }
+
+    res.json({
+      sequenceType,
+      tone,
+      strategySummary:
+        typeof parsed.strategySummary === 'string' ? parsed.strategySummary.trim() : '',
+      steps,
+      generatedAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      model: INBOX_BRIEFING_MODEL,
+    });
+  } catch (error) {
+    const { status, message } = getFriendlyGeminiError(error, INBOX_BRIEFING_MODEL);
+    res.status(status).json({ error: message });
+  }
+});
+
+app.post('/api/ai/invoice-reminder', async (req, res) => {
+  try {
+    const body = req.body ?? {};
+    const organizationName =
+      typeof body.organizationName === 'string'
+        ? sanitizePlainText(body.organizationName, 120)
+        : 'Business Automation Software';
+    const tone =
+      typeof body.tone === 'string' ? sanitizePlainText(body.tone, 50) : 'Polite & Friendly';
+    const invoice =
+      body.invoice && typeof body.invoice === 'object'
+        ? (body.invoice as Record<string, unknown>)
+        : null;
+
+    if (!invoice || !invoice.invoiceNumber) {
+      res.status(400).json({ error: 'Invoice details are required to generate a payment reminder.' });
+      return;
+    }
+
+    const invoiceNumber = sanitizePlainText(String(invoice.invoiceNumber), 40);
+    const clientName = sanitizePlainText(String(invoice.clientName ?? 'Client'), 120);
+    const clientEmail = sanitizePlainText(String(invoice.clientEmail ?? ''), 120);
+    const status = sanitizePlainText(String(invoice.status ?? 'Pending'), 30);
+    const dueDate = sanitizePlainText(String(invoice.dueDate ?? ''), 30);
+    const totalLabel = sanitizePlainText(String(invoice.totalLabel ?? ''), 40);
+    const remindersSent =
+      typeof invoice.remindersSent === 'number' && Number.isFinite(invoice.remindersSent)
+        ? Math.max(0, Math.round(invoice.remindersSent))
+        : 0;
+    const daysRelative =
+      typeof invoice.daysRelative === 'number' && Number.isFinite(invoice.daysRelative)
+        ? Math.round(invoice.daysRelative)
+        : 0;
+    const lineItems = Array.isArray(invoice.items)
+      ? invoice.items.slice(0, 8).map((item: Record<string, unknown>) => ({
+          description: sanitizePlainText(String(item.description ?? ''), 120),
+          quantity: typeof item.quantity === 'number' ? item.quantity : 1,
+          lineTotalLabel: sanitizePlainText(String(item.lineTotalLabel ?? ''), 40),
+        }))
+      : [];
+
+    const clientHistory =
+      body.clientHistory && typeof body.clientHistory === 'object'
+        ? (body.clientHistory as Record<string, unknown>)
+        : null;
+    const customNote =
+      typeof body.customNote === 'string' ? sanitizePlainText(body.customNote, 300) : '';
+
+    const paidInvoicesCount =
+      clientHistory && typeof clientHistory.paidInvoicesCount === 'number'
+        ? Math.max(0, Math.round(clientHistory.paidInvoicesCount))
+        : 0;
+    const overdueInvoicesCount =
+      clientHistory && typeof clientHistory.overdueInvoicesCount === 'number'
+        ? Math.max(0, Math.round(clientHistory.overdueInvoicesCount))
+        : 0;
+    const pendingInvoicesCount =
+      clientHistory && typeof clientHistory.pendingInvoicesCount === 'number'
+        ? Math.max(0, Math.round(clientHistory.pendingInvoicesCount))
+        : 0;
+    const totalPaidLabel =
+      clientHistory && typeof clientHistory.totalPaidLabel === 'string'
+        ? sanitizePlainText(clientHistory.totalPaidLabel, 40)
+        : '';
+    const openBalanceLabel =
+      clientHistory && typeof clientHistory.openBalanceLabel === 'string'
+        ? sanitizePlainText(clientHistory.openBalanceLabel, 40)
+        : '';
+    const relationshipTier =
+      clientHistory && typeof clientHistory.relationshipTier === 'string'
+        ? sanitizePlainText(clientHistory.relationshipTier, 60)
+        : 'Standard Client';
+    const recentInvoices =
+      clientHistory && Array.isArray(clientHistory.recentInvoices)
+        ? clientHistory.recentInvoices.slice(0, 5).map((item: Record<string, unknown>) => ({
+            invoiceNumber: sanitizePlainText(String(item.invoiceNumber ?? ''), 40),
+            status: sanitizePlainText(String(item.status ?? ''), 24),
+            dueDate: sanitizePlainText(String(item.dueDate ?? ''), 24),
+            totalLabel: sanitizePlainText(String(item.totalLabel ?? ''), 40),
+          }))
+        : [];
+    const crmContext =
+      clientHistory?.crmContext && typeof clientHistory.crmContext === 'object'
+        ? (clientHistory.crmContext as Record<string, unknown>)
+        : null;
+    const recentInboxNote =
+      clientHistory && typeof clientHistory.recentInboxNote === 'string'
+        ? sanitizePlainText(clientHistory.recentInboxNote, 260)
+        : '';
+    const upcomingMeeting =
+      clientHistory && typeof clientHistory.upcomingMeeting === 'string'
+        ? sanitizePlainText(clientHistory.upcomingMeeting, 120)
+        : '';
+
+    const timingNote =
+      daysRelative > 0
+        ? `${daysRelative} day(s) overdue`
+        : daysRelative === 0
+          ? 'due today'
+          : `due in ${Math.abs(daysRelative)} day(s)`;
+
+    const historyLines = [
+      `- Relationship Profile: ${relationshipTier}`,
+      `- Billing Record: ${paidInvoicesCount} paid${totalPaidLabel ? ` (${totalPaidLabel} collected)` : ''}, ${pendingInvoicesCount} pending, ${overdueInvoicesCount} overdue${openBalanceLabel ? ` (${openBalanceLabel} open balance)` : ''}`,
+      ...(recentInvoices.length > 0
+        ? [`- Other Invoices: ${recentInvoices.map((r) => `${r.invoiceNumber} ${r.status} ${r.totalLabel} (due ${r.dueDate})`).join('; ')}`]
+        : []),
+      ...(crmContext
+        ? [
+            `- CRM Profile: Stage "${sanitizePlainText(String(crmContext.stage ?? ''), 40)}", Score "${sanitizePlainText(String(crmContext.score ?? ''), 20)}"${crmContext.notesSnippet ? `, Notes: "${sanitizePlainText(String(crmContext.notesSnippet), 220)}"` : ''}`,
+          ]
+        : []),
+      ...(recentInboxNote ? [`- Recent Inbox Thread: "${recentInboxNote}"`] : []),
+      ...(upcomingMeeting ? [`- Upcoming Meeting: ${upcomingMeeting}`] : []),
+    ];
+
+    const ai = getGeminiClient();
+    const interaction = await ai.interactions.create({
+      model: INBOX_BRIEFING_MODEL,
+      system_instruction:
+        `You are an experienced accounts receivable specialist writing on behalf of "${organizationName}". ` +
+        `Write a crisp, effective payment follow-up email and short SMS/WhatsApp message in the requested "${tone}" tone. ` +
+        `Tailor the email directly to BOTH the exact days overdue/until due AND the client's billing, CRM, and communication history (for example, acknowledging reliable past payments for loyal clients when being polite, or referencing repeat overdue patterns and prior reminders when being firm). ` +
+        `Reference only facts present in the input. Never invent payment links, bank account details, late fees, or legal threats. ` +
+        `Keep the email between 75 and 140 words with clean paragraph breaks and the SMS under 240 characters.`,
+      input:
+        `Invoice Follow-Up Details:\n` +
+        `- Invoice Number: ${invoiceNumber}\n` +
+        `- Client: ${clientName} (${clientEmail || 'no email on file'})\n` +
+        `- Status: ${status} (${timingNote}, due date ${dueDate})\n` +
+        `- Amount Due: ${totalLabel}\n` +
+        `- Prior Reminders Sent: ${remindersSent}\n` +
+        (lineItems.length ? `- Line Items: ${JSON.stringify(lineItems)}\n` : '') +
+        `\nClient History Context:\n${historyLines.join('\n')}\n` +
+        (customNote ? `\nAdditional User Instruction: ${customNote}\n` : '') +
+        `\nGenerate a ready-to-send email reminder, a concise SMS/WhatsApp follow-up, a brief internal urgency note, one practical next step, and the recommendedTone ("Polite & Friendly", "Direct & Professional", or "Firm & Final Notice") with a 1-sentence escalationReason.`,
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: {
+          type: 'object',
+          properties: {
+            subject: { type: 'string', description: 'Clear email subject referencing the invoice number.' },
+            body: { type: 'string', description: 'Ready-to-send plain-text email body with clean paragraph breaks.' },
+            smsText: { type: 'string', description: 'Concise SMS or WhatsApp reminder under 240 characters.' },
+            urgencyNote: { type: 'string', description: 'Brief 1-sentence internal guidance for the team.' },
+            suggestedAction: { type: 'string', description: 'One concrete next step if unpaid after sending.' },
+            recommendedTone: {
+              type: 'string',
+              enum: ['Polite & Friendly', 'Direct & Professional', 'Firm & Final Notice'],
+              description: 'Best tone based on days overdue, prior reminders, and client payment history.',
+            },
+            escalationReason: {
+              type: 'string',
+              description: '1 concise sentence explaining the tone choice using days overdue and client history.',
+            },
+          },
+          required: ['subject', 'body', 'smsText', 'urgencyNote', 'suggestedAction', 'recommendedTone', 'escalationReason'],
+        },
+      },
+      store: false,
+    });
+
+    const rawText = interaction.output_text?.trim() || '';
+    if (!rawText) {
+      res.status(502).json({ error: 'Gemini returned an empty invoice reminder draft.' });
+      return;
+    }
+
+    const parsed = JSON.parse(rawText);
+    const validTones = ['Polite & Friendly', 'Direct & Professional', 'Firm & Final Notice'];
+    res.json({
+      subject: typeof parsed.subject === 'string' ? parsed.subject.trim() : `Payment reminder: ${invoiceNumber}`,
+      body: typeof parsed.body === 'string' ? parsed.body.trim() : '',
+      smsText: typeof parsed.smsText === 'string' ? parsed.smsText.trim() : '',
+      urgencyNote: typeof parsed.urgencyNote === 'string' ? parsed.urgencyNote.trim() : '',
+      suggestedAction: typeof parsed.suggestedAction === 'string' ? parsed.suggestedAction.trim() : '',
+      recommendedTone:
+        typeof parsed.recommendedTone === 'string' && validTones.includes(parsed.recommendedTone)
+          ? parsed.recommendedTone
+          : tone,
+      escalationReason: typeof parsed.escalationReason === 'string' ? parsed.escalationReason.trim() : '',
+      tone,
+      generatedAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      model: INBOX_BRIEFING_MODEL,
+    });
+  } catch (error) {
+    const { status, message } = getFriendlyGeminiError(error, INBOX_BRIEFING_MODEL);
+    res.status(status).json({ error: message });
+  }
+});
+
 app.post('/api/ai/social-content', async (req, res) => {
   try {
     const body = req.body ?? {};

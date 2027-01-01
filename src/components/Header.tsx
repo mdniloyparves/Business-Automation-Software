@@ -1,13 +1,17 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  Activity,
   Bell,
   Building2,
   Check,
   ChevronDown,
+  Keyboard,
   Menu,
+  Moon,
   PlayCircle,
   Search,
   Sparkles,
+  Sun,
 } from 'lucide-react';
 import { PRICING_PLANS } from '../data/demoData';
 import type {
@@ -31,6 +35,10 @@ interface HeaderProps {
   onNotificationClick: (item: NotificationItem) => void;
   onMarkAllRead: () => void;
   onOpenSearch: () => void;
+  onOpenShortcuts: () => void;
+  onOpenLiveLog: () => void;
+  theme: 'light' | 'dark';
+  onToggleTheme: () => void;
 }
 
 const MODULE_TITLES: Record<DashboardModule, { title: string; subtitle: string }> = {
@@ -78,6 +86,10 @@ export const Header: React.FC<HeaderProps> = ({
   onNotificationClick,
   onMarkAllRead,
   onOpenSearch,
+  onOpenShortcuts,
+  onOpenLiveLog,
+  theme,
+  onToggleTheme,
 }) => {
   const [orgMenuOpen, setOrgMenuOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
@@ -103,23 +115,23 @@ export const Header: React.FC<HeaderProps> = ({
   return (
     <header
       ref={headerRef}
-      className="sticky top-0 z-30 flex h-16 shrink-0 items-center justify-between gap-4 border-b border-slate-200 bg-white px-4 lg:px-6"
+      className="sticky top-0 z-30 flex h-16 shrink-0 items-center justify-between gap-4 border-b border-slate-200 bg-white px-4 lg:px-6 dark:border-slate-800 dark:bg-slate-900"
     >
       {/* Left: Mobile Menu + Module Title */}
       <div className="flex items-center gap-3 min-w-0">
         <button
           type="button"
           onClick={onOpenMobileMenu}
-          className="rounded-lg border border-slate-200 p-2 text-slate-600 hover:bg-slate-50 lg:hidden"
+          className="rounded-lg border border-slate-200 p-2 text-slate-600 hover:bg-slate-50 lg:hidden dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
           aria-label="Open navigation menu"
         >
           <Menu className="h-4 w-4" />
         </button>
         <div className="min-w-0">
-          <h1 className="truncate font-display text-base font-bold tracking-tight text-slate-900">
+          <h1 className="truncate font-display text-base font-bold tracking-tight text-slate-900 dark:text-slate-100">
             {meta.title}
           </h1>
-          <p className="hidden truncate text-xs text-slate-500 sm:block">{meta.subtitle}</p>
+          <p className="hidden truncate text-xs text-slate-500 sm:block dark:text-slate-400">{meta.subtitle}</p>
         </div>
       </div>
 
@@ -129,12 +141,12 @@ export const Header: React.FC<HeaderProps> = ({
         <button
           type="button"
           onClick={onOpenSearch}
-          className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-600 transition-colors hover:border-slate-300 hover:bg-white hover:text-slate-900 whitespace-nowrap shrink-0"
+          className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-600 transition-colors hover:border-slate-300 hover:bg-white hover:text-slate-900 whitespace-nowrap shrink-0 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:border-slate-600 dark:hover:bg-slate-700 dark:hover:text-white"
           aria-label="Open global search"
         >
           <Search className="h-3.5 w-3.5 text-slate-400" />
           <span className="hidden lg:inline">Search</span>
-          <kbd className="hidden rounded border border-slate-200 bg-white px-1 font-mono text-[10px] text-slate-400 lg:inline">
+          <kbd className="hidden rounded border border-slate-200 bg-white px-1 font-mono text-[10px] text-slate-400 lg:inline dark:border-slate-600 dark:bg-slate-900 dark:text-slate-400">
             ⌘K
           </kbd>
         </button>
@@ -234,6 +246,45 @@ export const Header: React.FC<HeaderProps> = ({
           )}
         </div>
 
+        {/* Theme Toggle */}
+        <button
+          type="button"
+          onClick={onToggleTheme}
+          className="flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white"
+          aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+          title={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+        >
+          {theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+        </button>
+
+        {/* Keyboard Shortcuts Help */}
+        <button
+          type="button"
+          onClick={onOpenShortcuts}
+          className="hidden h-9 w-9 items-center justify-center rounded-lg border border-slate-200 text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900 sm:flex focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white"
+          aria-label="Open keyboard shortcuts"
+          title="Keyboard shortcuts (?)"
+        >
+          <Keyboard className="h-4 w-4" />
+        </button>
+
+        {/* Live Notification Log Trigger */}
+        <button
+          type="button"
+          onClick={() => {
+            setNotifOpen(false);
+            setOrgMenuOpen(false);
+            setPlanOpen(false);
+            onOpenLiveLog();
+          }}
+          className="relative hidden h-9 items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900 sm:inline-flex focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 whitespace-nowrap dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white"
+          aria-label="Open live notification log"
+          title="Live Notification Log"
+        >
+          <Activity className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+          <span className="hidden xl:inline">Live Log</span>
+        </button>
+
         {/* Notifications Bell */}
         <div className="relative">
           <button
@@ -243,7 +294,7 @@ export const Header: React.FC<HeaderProps> = ({
               setOrgMenuOpen(false);
               setPlanOpen(false);
             }}
-            className="relative flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900"
+            className="relative flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white"
             aria-label="Notifications"
           >
             <Bell className="h-4 w-4" />
@@ -255,26 +306,26 @@ export const Header: React.FC<HeaderProps> = ({
           </button>
 
           {notifOpen && (
-            <div className="absolute right-0 mt-2 w-80 rounded-xl border border-slate-200 bg-white shadow-lg">
-              <div className="flex items-center justify-between border-b border-slate-100 px-3.5 py-2.5">
-                <span className="text-xs font-semibold text-slate-900">Notifications</span>
+            <div className="absolute right-0 mt-2 w-80 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-lg dark:border-slate-700 dark:bg-slate-900">
+              <div className="flex items-center justify-between border-b border-slate-100 px-3.5 py-2.5 dark:border-slate-800">
+                <span className="text-xs font-semibold text-slate-900 dark:text-slate-100">Notifications</span>
                 {unreadCount > 0 && (
                   <button
                     type="button"
                     onClick={onMarkAllRead}
-                    className="text-[11px] font-medium text-blue-600 hover:text-blue-800"
+                    className="text-[11px] font-medium text-blue-600 hover:text-blue-800 dark:text-blue-400 dark:hover:text-blue-300"
                   >
                     Mark all read
                   </button>
                 )}
               </div>
-              <div className="max-h-72 overflow-y-auto divide-y divide-slate-100">
+              <div className="max-h-72 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
                 {notifications.length === 0 ? (
-                  <p className="px-4 py-6 text-center text-xs text-slate-500">
+                  <p className="px-4 py-6 text-center text-xs text-slate-500 dark:text-slate-400">
                     No notifications yet.
                   </p>
                 ) : (
-                  notifications.map((n) => (
+                  notifications.slice(0, 8).map((n) => (
                     <button
                       key={n.id}
                       type="button"
@@ -282,18 +333,31 @@ export const Header: React.FC<HeaderProps> = ({
                         onNotificationClick(n);
                         setNotifOpen(false);
                       }}
-                      className={`block w-full px-3.5 py-3 text-left transition-colors hover:bg-slate-50 ${
-                        !n.read ? 'bg-blue-50/40' : ''
+                      className={`block w-full px-3.5 py-3 text-left transition-colors hover:bg-slate-50 dark:hover:bg-slate-800 ${
+                        !n.read ? 'bg-blue-50/40 dark:bg-blue-950/30' : ''
                       }`}
                     >
                       <div className="flex items-center justify-between gap-2">
-                        <p className="text-xs font-semibold text-slate-900">{n.title}</p>
+                        <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">{n.title}</p>
                         <span className="text-[11px] text-slate-400 shrink-0">{n.timestamp}</span>
                       </div>
-                      <p className="mt-1 text-xs text-slate-600">{n.body}</p>
+                      <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">{n.body}</p>
                     </button>
                   ))
                 )}
+              </div>
+              <div className="border-t border-slate-100 bg-slate-50/70 px-3.5 py-2 dark:border-slate-800 dark:bg-slate-800/60">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setNotifOpen(false);
+                    onOpenLiveLog();
+                  }}
+                  className="flex w-full items-center justify-center gap-1.5 rounded-lg py-1 text-xs font-semibold text-blue-700 transition-colors hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-blue-950/50"
+                >
+                  <Activity className="h-3.5 w-3.5" />
+                  Open Live Notification Log
+                </button>
               </div>
             </div>
           )}

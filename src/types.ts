@@ -187,6 +187,8 @@ export interface InboxConversation {
   lastMessageTime: string;
   linkedLeadId?: string;
   suggestedAction?: string;
+  tags?: string[];
+  archived?: boolean;
   messages: ChatMessage[];
   aiSummary?: InboxThreadSummary;
 }
@@ -226,6 +228,32 @@ export interface LeadBriefing {
   model?: string;
 }
 
+export type LeadSequenceType =
+  | 'Cold Email Sequence'
+  | 'Follow-Up Sequence'
+  | 'Proposal Nudge'
+  | 'Re-Engagement';
+
+export interface LeadSequenceStep {
+  stepNumber: number;
+  dayOffset: number;
+  timingLabel: string;
+  goal: string;
+  subject: string;
+  body: string;
+  cta: string;
+  completed?: boolean;
+}
+
+export interface LeadEmailSequence {
+  sequenceType: LeadSequenceType;
+  tone: string;
+  strategySummary: string;
+  steps: LeadSequenceStep[];
+  generatedAt: string;
+  model?: string;
+}
+
 export interface CrmLead {
   id: string;
   name: string;
@@ -247,6 +275,7 @@ export interface CrmLead {
   aiOutreachSubject?: string;
   aiOutreachMessage?: string;
   aiBriefing?: LeadBriefing;
+  aiEmailSequence?: LeadEmailSequence;
 }
 
 export interface SocialPost {
@@ -303,6 +332,7 @@ export interface ActivityEvent {
   title: string;
   detail: string;
   timestamp: string;
+  createdAtIso?: string;
   outcome: 'Success' | 'Updated' | 'AI Reply';
 }
 
@@ -340,8 +370,10 @@ export interface NotificationItem {
   title: string;
   body: string;
   timestamp: string;
+  createdAtIso?: string;
   read: boolean;
   module: DashboardModule;
+  category?: 'workflow' | 'crm' | 'inbox' | 'billing' | 'system';
 }
 
 export interface MonthlyMetricPoint {
@@ -470,5 +502,77 @@ export interface EmailTemplate {
   updatedAt: string;
 }
 
+export type PitchDifficulty = 'Warm & Curious' | 'Skeptical Buyer' | 'Tough Procurement';
 
+export type PitchScenario =
+  | 'Discovery Call'
+  | 'Cold Call Opener'
+  | 'Pricing Objection'
+  | 'Closing Call';
 
+export type PitchProspectMood =
+  | 'Interested'
+  | 'Neutral'
+  | 'Skeptical'
+  | 'Guarded'
+  | 'Convinced';
+
+export type PitchObjectionStatus = 'Resolved' | 'Open' | 'Escalated';
+
+export interface PitchTurnFeedback {
+  score: number; // 1-10
+  tone: string;
+  tip: string;
+  objectionStatus: PitchObjectionStatus;
+}
+
+export interface PitchCoachMessage {
+  id: string;
+  role: 'prospect' | 'rep';
+  text: string;
+  timestamp: string;
+  mood?: PitchProspectMood;
+  objectionTag?: string;
+  liveFeedback?: PitchTurnFeedback;
+}
+
+export interface PitchScoreDimension {
+  category: string;
+  score: number; // 0-100
+  note: string;
+}
+
+export type PitchOutcome =
+  | 'Meeting Booked'
+  | 'Follow-Up Agreed'
+  | 'Needs Work'
+  | 'Lost Interest';
+
+export interface PitchScorecard {
+  overallScore: number; // 0-100
+  grade: 'A' | 'B' | 'C' | 'D' | 'F';
+  outcome: PitchOutcome;
+  summary: string;
+  dimensions: PitchScoreDimension[];
+  strengths: string[];
+  improvements: string[];
+  rewrittenBestLine: string;
+  recommendedNextAction: string;
+  generatedAt: string;
+  model?: string;
+}
+
+export interface PitchSessionRecord {
+  id: string;
+  leadId?: string;
+  leadName: string;
+  company: string;
+  scenario: PitchScenario;
+  difficulty: PitchDifficulty;
+  overallScore: number;
+  grade: PitchScorecard['grade'];
+  outcome: PitchOutcome;
+  turnCount: number;
+  createdAt: string;
+  scorecard: PitchScorecard;
+}

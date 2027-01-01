@@ -1,23 +1,34 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  Archive,
+  ArchiveRestore,
   Bot,
   CalendarClock,
   Check,
   CheckCircle2,
+  CheckSquare,
   ClipboardCheck,
   Copy,
   FileText,
   Globe,
   Loader2,
+  Mail,
+  MailOpen,
   MessageCircle,
   MessageSquare,
+  Plus,
   RefreshCw,
   ScrollText,
   Search,
   Send,
   Sparkles,
+  Square,
+  Tag,
+  Trash2,
+  Undo2,
   User,
+  X,
 } from 'lucide-react';
 import { EmailTemplateManagerModal } from './EmailTemplateManagerModal';
 import { InboxDailyBriefingModal } from './InboxDailyBriefingModal';
@@ -31,16 +42,28 @@ import type {
   InboxDailyBriefing,
   InboxThreadSummary,
   LeadScore,
+  LeadTag,
 } from '../types';
+
+type InboxFolder = 'active' | 'unread' | 'archived';
 
 interface InboxModuleProps {
   organizationName: string;
   conversations: InboxConversation[];
   leads?: CrmLead[];
+  leadTags?: LeadTag[];
   emailTemplates?: EmailTemplate[];
   onSaveEmailTemplate?: (template: EmailTemplate) => void;
   onDeleteEmailTemplate?: (templateId: string) => void;
   onUpdateConversation: (conv: InboxConversation) => void;
+  onBulkUpdateConversations?: (ids: string[], patch: Partial<InboxConversation>) => void;
+  onBatchTransformConversations?: (
+    ids: string[],
+    updater: (conv: InboxConversation) => InboxConversation,
+    actionSummary: string
+  ) => void;
+  onDeleteConversations?: (ids: string[]) => void;
+  onRestoreConversations?: (snapshots: InboxConversation[]) => void;
   onSyncLeadScore: (leadId: string | undefined, score: LeadScore, note?: string) => void;
   onLogAiActivity: (title: string, detail: string) => void;
 }
@@ -94,16 +117,35 @@ export const InboxModule: React.FC<InboxModuleProps> = ({
   organizationName,
   conversations,
   leads = [],
+  leadTags = [],
   emailTemplates = [],
   onSaveEmailTemplate,
   onDeleteEmailTemplate,
   onUpdateConversation,
+  onBulkUpdateConversations,
+  onBatchTransformConversations,
+  onDeleteConversations,
+  onRestoreConversations,
   onSyncLeadScore,
   onLogAiActivity,
 }) => {
   const [channelFilter, setChannelFilter] = useState<'All' | ChannelType>('All');
+  const [folderFilter, setFolderFilter] = useState<InboxFolder>('active');
+  const [tagFilter, setTagFilter] = useState<string>('All');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedId, setSelectedId] = useState<string>(conversations[0]?.id ?? '');
+  const [bulkMode, setBulkMode] = useState(false);
+  const [selectedConvIds, setSelectedConvIds] = useState<string[]>([]);
+  const [confirmBulkDelete, setConfirmBulkDelete] = useState(false);
+  const [showBulkTagMenu, setShowBulkTagMenu] = useState(false);
+  const [customTagInput, setCustomTagInput] = useState('');
+  const [batchFeedback, setBatchFeedback] = useState<{
+    message: string;
+    previousSnapshots: InboxConversation[];
+  } | null>(null);
+  const lastClickedIndexRef = useRef<number | null>(null);
+  const bulkTagMenuRef = useRef<HTMLDivElement>(null);
+  const batchFeedbackTimerRef = useRef<number | null>(null);
   const [composerText, setComposerText] = useState('');
   const [composerRole, setComposerRole] = useState<'customer' | 'agent'>('customer');
   const [autoReplyEnabled, setAutoReplyEnabled] = useState(true);
@@ -216,24 +258,205 @@ export const InboxModule: React.FC<InboxModuleProps> = ({
     };
   }, [autoBriefEnabled, hasTodaysBriefing, conversations, organizationName, handleSaveDailyBriefing, onLogAiActivity]);
 
+  const folderCounts = useMemo(() => {
+    let active = 0;
+    let unread = 0;
+    let archived = 0;
+    for (const c of conversations) {
+      if (c.archived) {
+        archived += 1;
+      } else {
+        active += 1;
+        if (c.unread) unread += 1;
+      }
+    }
+    return { active, unread, archived };
+  }, [conversations]);
+
+  const availableTagNames = useMemo(() => {
+    const names = new Set<string>();
+    for (const t of leadTags) {
+      if (t.name.trim()) names.add(t.name.trim());
+    }
+    for (const c of conversations) {
+      for (const tag of c.tags ?? []) {
+        if (tag.trim()) names.add(tag.trim());
+      }
+    }
+    return Array.from(names).sort((a, b) => a.localeCompare(b));
+  }, [leadTags, conversations]);
+
   const filteredConversations = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return conversations.filter((conv) => {
+      const matchesFolder =
+        folderFilter === 'archived'
+          ? Boolean(conv.archived)
+          : folderFilter === 'unread'
+            ? !conv.archived && conv.unread
+            : !conv.archived;
       const matchesChannel = channelFilter === 'All' || conv.channel === channelFilter;
+      const matchesTag = tagFilter === 'All' || (conv.tags ?? []).includes(tagFilter);
       const matchesQuery =
         !q ||
         conv.customerName.toLowerCase().includes(q) ||
         conv.company.toLowerCase().includes(q) ||
+        (conv.tags ?? []).some((tag) => tag.toLowerCase().includes(q)) ||
         conv.messages.some((m) => m.text.toLowerCase().includes(q));
-      return matchesChannel && matchesQuery;
+      return matchesFolder && matchesChannel && matchesTag && matchesQuery;
     });
-  }, [conversations, channelFilter, searchQuery]);
+  }, [conversations, folderFilter, channelFilter, tagFilter, searchQuery]);
+
+  // Keep selected IDs synced when conversations are deleted or hidden outside current view
+  useEffect(() => {
+    const existingIds = new Set(conversations.map((c) => c.id));
+    setSelectedConvIds((prev) => {
+      const next = prev.filter((id) => existingIds.has(id));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [conversations]);
+
+  // Close bulk tag popover on outside click / Escape
+  useEffect(() => {
+    if (!showBulkTagMenu) return;
+    const handleClickOutside = (e: MouseEvent) => {
+      if (bulkTagMenuRef.current && !bulkTagMenuRef.current.contains(e.target as Node)) {
+        setShowBulkTagMenu(false);
+      }
+    };
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShowBulkTagMenu(false);
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    document.addEventListener('keydown', handleKey);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('keydown', handleKey);
+    };
+  }, [showBulkTagMenu]);
+
+  useEffect(() => {
+    return () => {
+      if (batchFeedbackTimerRef.current !== null) {
+        window.clearTimeout(batchFeedbackTimerRef.current);
+      }
+    };
+  }, []);
+
+  const showBatchToast = useCallback((message: string, previousSnapshots: InboxConversation[]) => {
+    setBatchFeedback({ message, previousSnapshots });
+    if (batchFeedbackTimerRef.current !== null) {
+      window.clearTimeout(batchFeedbackTimerRef.current);
+    }
+    batchFeedbackTimerRef.current = window.setTimeout(() => {
+      setBatchFeedback(null);
+      batchFeedbackTimerRef.current = null;
+    }, 6000);
+  }, []);
+
+  const selectedSnapshots = useMemo(() => {
+    const idSet = new Set(selectedConvIds);
+    return conversations.filter((c) => idSet.has(c.id));
+  }, [conversations, selectedConvIds]);
+
+  const toggleConversationSelection = useCallback(
+    (convId: string, index: number, shiftKey: boolean) => {
+      setConfirmBulkDelete(false);
+      setShowBulkTagMenu(false);
+      if (shiftKey && lastClickedIndexRef.current !== null) {
+        const start = Math.min(lastClickedIndexRef.current, index);
+        const end = Math.max(lastClickedIndexRef.current, index);
+        const rangeIds = filteredConversations.slice(start, end + 1).map((c) => c.id);
+        setSelectedConvIds((prev) => Array.from(new Set([...prev, ...rangeIds])));
+        return;
+      }
+      lastClickedIndexRef.current = index;
+      setSelectedConvIds((prev) =>
+        prev.includes(convId) ? prev.filter((id) => id !== convId) : [...prev, convId]
+      );
+    },
+    [filteredConversations]
+  );
+
+  const applyBatchTransform = useCallback(
+    (
+      ids: string[],
+      updater: (conv: InboxConversation) => InboxConversation,
+      summary: string,
+      clearSelection = true
+    ) => {
+      if (ids.length === 0) return;
+      const idSet = new Set(ids);
+      const snapshots = conversations.filter((c) => idSet.has(c.id));
+      if (onBatchTransformConversations) {
+        onBatchTransformConversations(ids, updater, summary);
+      } else {
+        snapshots.forEach((c) => onUpdateConversation(updater(c)));
+      }
+      showBatchToast(summary, snapshots);
+      setConfirmBulkDelete(false);
+      if (clearSelection) {
+        setSelectedConvIds([]);
+        setShowBulkTagMenu(false);
+      }
+    },
+    [conversations, onBatchTransformConversations, onUpdateConversation, showBatchToast]
+  );
+
+  const handleBatchSetTag = useCallback(
+    (tagName: string, mode: 'add' | 'remove') => {
+      const clean = tagName.trim();
+      if (!clean || selectedConvIds.length === 0) return;
+      const count = selectedConvIds.length;
+      applyBatchTransform(
+        selectedConvIds,
+        (conv) => {
+          const current = conv.tags ?? [];
+          if (mode === 'add') {
+            if (current.includes(clean)) return conv;
+            return { ...conv, tags: [...current, clean] };
+          }
+          return { ...conv, tags: current.filter((t) => t !== clean) };
+        },
+        mode === 'add'
+          ? `Tagged ${count} thread${count === 1 ? '' : 's'} with "${clean}"`
+          : `Removed "${clean}" from ${count} thread${count === 1 ? '' : 's'}`,
+        false
+      );
+    },
+    [applyBatchTransform, selectedConvIds]
+  );
+
+  const handleBatchDelete = useCallback(() => {
+    if (!onDeleteConversations || selectedConvIds.length === 0) return;
+    const snapshots = selectedSnapshots;
+    const count = snapshots.length;
+    onDeleteConversations(selectedConvIds);
+    showBatchToast(`Deleted ${count} thread${count === 1 ? '' : 's'}`, snapshots);
+    setSelectedConvIds([]);
+    setConfirmBulkDelete(false);
+    setShowBulkTagMenu(false);
+  }, [onDeleteConversations, selectedConvIds, selectedSnapshots, showBatchToast]);
+
+  const handleUndoBatch = useCallback(() => {
+    if (!batchFeedback) return;
+    if (onRestoreConversations) {
+      onRestoreConversations(batchFeedback.previousSnapshots);
+    } else {
+      batchFeedback.previousSnapshots.forEach((snap) => onUpdateConversation(snap));
+    }
+    setBatchFeedback(null);
+    if (batchFeedbackTimerRef.current !== null) {
+      window.clearTimeout(batchFeedbackTimerRef.current);
+      batchFeedbackTimerRef.current = null;
+    }
+  }, [batchFeedback, onRestoreConversations, onUpdateConversation]);
 
   const activeConversation = useMemo(
     () =>
+      filteredConversations.find((c) => c.id === selectedId) ??
       conversations.find((c) => c.id === selectedId) ??
       filteredConversations[0] ??
-      conversations[0] ??
       null,
     [conversations, filteredConversations, selectedId]
   );
@@ -595,87 +818,542 @@ export const InboxModule: React.FC<InboxModuleProps> = ({
       )}
 
       {/* Main 3-Pane Inbox Workspace */}
-      <div className="grid min-h-[600px] grid-cols-1 overflow-hidden rounded-xl border border-slate-200 bg-white lg:grid-cols-12">
+      <div className="grid min-h-[600px] grid-cols-1 overflow-hidden rounded-xl border border-slate-200 bg-white lg:grid-cols-12 dark:border-slate-800 dark:bg-slate-900">
         {/* Conversation List */}
-        <div className="flex flex-col border-b border-slate-200 lg:col-span-4 xl:col-span-3 lg:border-b-0 lg:border-r">
-          <div className="border-b border-slate-100 p-3">
-            <div className="relative">
-              <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search messages..."
-                className="w-full rounded-lg border border-slate-200 bg-slate-50 py-2 pl-9 pr-3 text-xs focus:border-blue-500 focus:bg-white focus:outline-none"
-              />
+        <div className="flex flex-col border-b border-slate-200 lg:col-span-4 xl:col-span-3 lg:border-b-0 lg:border-r dark:border-slate-800">
+          <div className="space-y-2.5 border-b border-slate-100 p-3 dark:border-slate-800">
+            {/* Folder Tabs: Active / Unread / Archived */}
+            <div
+              className="grid grid-cols-3 rounded-lg bg-slate-100 p-0.5 text-[11px] font-semibold dark:bg-slate-800"
+              role="tablist"
+              aria-label="Conversation folders"
+            >
+              {(
+                [
+                  { id: 'active', label: 'Active', count: folderCounts.active },
+                  { id: 'unread', label: 'Unread', count: folderCounts.unread },
+                  { id: 'archived', label: 'Archived', count: folderCounts.archived },
+                ] as { id: InboxFolder; label: string; count: number }[]
+              ).map((tab) => {
+                const isActive = folderFilter === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={isActive}
+                    onClick={() => {
+                      setFolderFilter(tab.id);
+                      setSelectedConvIds([]);
+                      setConfirmBulkDelete(false);
+                      setShowBulkTagMenu(false);
+                      lastClickedIndexRef.current = null;
+                    }}
+                    className={`inline-flex items-center justify-center gap-1 rounded-md px-1.5 py-1 transition-colors whitespace-nowrap ${
+                      isActive
+                        ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-700 dark:text-slate-100'
+                        : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
+                    }`}
+                  >
+                    <span>{tab.label}</span>
+                    {tab.count > 0 && (
+                      <span
+                        className={`font-mono text-[10px] tabular-nums ${
+                          isActive
+                            ? tab.id === 'unread'
+                              ? 'text-blue-600 dark:text-blue-400'
+                              : 'text-slate-500 dark:text-slate-300'
+                            : 'text-slate-400 dark:text-slate-500'
+                        }`}
+                      >
+                        {tab.count}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
             </div>
+
+            <div className="flex items-center gap-2">
+              <div className="relative flex-1 min-w-0">
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Search messages or tags..."
+                  className="w-full rounded-lg border border-slate-200 bg-slate-50 py-2 pl-9 pr-3 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:bg-slate-900"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setBulkMode((v) => !v);
+                  setSelectedConvIds([]);
+                  setConfirmBulkDelete(false);
+                  setShowBulkTagMenu(false);
+                  lastClickedIndexRef.current = null;
+                }}
+                className={`shrink-0 rounded-lg border px-2.5 py-2 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                  bulkMode || selectedConvIds.length > 0
+                    ? 'border-blue-600 bg-blue-600 text-white'
+                    : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700'
+                }`}
+              >
+                {bulkMode || selectedConvIds.length > 0 ? 'Done' : 'Select'}
+              </button>
+            </div>
+
+            {/* Compact tag filter when tags are present */}
+            {availableTagNames.length > 0 && (
+              <div className="flex items-center gap-2 text-[11px]">
+                <Tag className="h-3 w-3 shrink-0 text-slate-400" />
+                <select
+                  aria-label="Filter conversations by tag"
+                  value={tagFilter}
+                  onChange={(e) => setTagFilter(e.target.value)}
+                  className="min-w-0 flex-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-medium text-slate-700 focus:border-blue-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                >
+                  <option value="All">All tags</option>
+                  {availableTagNames.map((t) => (
+                    <option key={t} value={t}>
+                      {t}
+                    </option>
+                  ))}
+                </select>
+                {tagFilter !== 'All' && (
+                  <button
+                    type="button"
+                    onClick={() => setTagFilter('All')}
+                    className="text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                    aria-label="Clear tag filter"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+            )}
+
+            {/* Undo Feedback Banner */}
+            {batchFeedback && (
+              <div
+                role="status"
+                className="flex items-center justify-between gap-2 rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-2 text-[11px] text-blue-900 dark:border-blue-800 dark:bg-blue-950/60 dark:text-blue-200"
+              >
+                <span className="truncate font-medium">{batchFeedback.message}</span>
+                <button
+                  type="button"
+                  onClick={handleUndoBatch}
+                  className="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 font-semibold text-blue-700 hover:bg-blue-100 dark:text-blue-300 dark:hover:bg-blue-900/60"
+                >
+                  <Undo2 className="h-3 w-3" />
+                  Undo
+                </button>
+              </div>
+            )}
+
+            {/* Bulk Selection & Batch Actions Toolbar */}
+            {(bulkMode || selectedConvIds.length > 0) && (
+              <div className="space-y-2 rounded-lg border border-blue-200 bg-blue-50/50 p-2.5 text-[11px] dark:border-blue-900/70 dark:bg-slate-800/90">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const visibleIds = filteredConversations.map((c) => c.id);
+                        const allSelected =
+                          visibleIds.length > 0 && visibleIds.every((id) => selectedConvIds.includes(id));
+                        setSelectedConvIds(allSelected ? [] : visibleIds);
+                        setConfirmBulkDelete(false);
+                      }}
+                      className="inline-flex items-center gap-1.5 font-semibold text-slate-800 hover:text-blue-700 dark:text-slate-100 dark:hover:text-blue-300"
+                    >
+                      {filteredConversations.length > 0 &&
+                      filteredConversations.every((c) => selectedConvIds.includes(c.id)) ? (
+                        <CheckSquare className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
+                      ) : (
+                        <Square className="h-3.5 w-3.5 text-slate-400" />
+                      )}
+                      {selectedConvIds.length > 0
+                        ? `${selectedConvIds.length} selected`
+                        : 'Select all'}
+                    </button>
+
+                    {folderFilter !== 'archived' && filteredConversations.some((c) => c.unread) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedConvIds(
+                            filteredConversations.filter((c) => c.unread).map((c) => c.id)
+                          );
+                          setConfirmBulkDelete(false);
+                        }}
+                        className="font-medium text-blue-700 hover:underline dark:text-blue-400"
+                      >
+                        Unread
+                      </button>
+                    )}
+                  </div>
+
+                  {selectedConvIds.length > 0 ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedConvIds([]);
+                        setConfirmBulkDelete(false);
+                        setShowBulkTagMenu(false);
+                      }}
+                      className="font-medium text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
+                    >
+                      Clear
+                    </button>
+                  ) : (
+                    <span className="text-[10px] text-slate-400">Shift-click for range</span>
+                  )}
+                </div>
+
+                {selectedConvIds.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5 border-t border-blue-200/70 pt-2 dark:border-slate-700">
+                    {/* Mark Read */}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        applyBatchTransform(
+                          selectedConvIds,
+                          (c) => ({ ...c, unread: false }),
+                          `Marked ${selectedConvIds.length} thread${selectedConvIds.length === 1 ? '' : 's'} as read`
+                        )
+                      }
+                      className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-[10px] font-semibold text-slate-700 transition-colors hover:border-blue-300 hover:text-blue-700 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-200 dark:hover:border-blue-500 dark:hover:text-blue-300"
+                    >
+                      <MailOpen className="h-3 w-3" />
+                      Read
+                    </button>
+
+                    {/* Mark Unread */}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        applyBatchTransform(
+                          selectedConvIds,
+                          (c) => ({ ...c, unread: true }),
+                          `Marked ${selectedConvIds.length} thread${selectedConvIds.length === 1 ? '' : 's'} unread`
+                        )
+                      }
+                      className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-[10px] font-semibold text-slate-700 transition-colors hover:border-blue-300 hover:text-blue-700 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-200 dark:hover:border-blue-500 dark:hover:text-blue-300"
+                    >
+                      <Mail className="h-3 w-3" />
+                      Unread
+                    </button>
+
+                    {/* Tag Popover */}
+                    <div className="relative" ref={bulkTagMenuRef}>
+                      <button
+                        type="button"
+                        aria-expanded={showBulkTagMenu}
+                        onClick={() => {
+                          setShowBulkTagMenu((v) => !v);
+                          setConfirmBulkDelete(false);
+                        }}
+                        className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[10px] font-semibold transition-colors ${
+                          showBulkTagMenu
+                            ? 'border-blue-500 bg-blue-600 text-white'
+                            : 'border-slate-200 bg-white text-slate-700 hover:border-blue-300 hover:text-blue-700 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-200 dark:hover:border-blue-500 dark:hover:text-blue-300'
+                        }`}
+                      >
+                        <Tag className="h-3 w-3" />
+                        Tag
+                      </button>
+
+                      {showBulkTagMenu && (
+                        <div className="absolute left-0 z-30 mt-1.5 w-56 rounded-xl border border-slate-200 bg-white p-2.5 shadow-lg dark:border-slate-700 dark:bg-slate-900">
+                          <div className="mb-2 flex items-center justify-between">
+                            <p className="text-[11px] font-semibold text-slate-900 dark:text-slate-100">
+                              Tag {selectedConvIds.length} selected
+                            </p>
+                            <button
+                              type="button"
+                              onClick={() => setShowBulkTagMenu(false)}
+                              className="text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                              aria-label="Close tag menu"
+                            >
+                              <X className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+
+                          <form
+                            onSubmit={(e) => {
+                              e.preventDefault();
+                              if (!customTagInput.trim()) return;
+                              handleBatchSetTag(customTagInput, 'add');
+                              setCustomTagInput('');
+                            }}
+                            className="mb-2 flex items-center gap-1.5"
+                          >
+                            <input
+                              type="text"
+                              value={customTagInput}
+                              onChange={(e) => setCustomTagInput(e.target.value)}
+                              placeholder="New tag name..."
+                              className="min-w-0 flex-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                            />
+                            <button
+                              type="submit"
+                              disabled={!customTagInput.trim()}
+                              className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-40"
+                              aria-label="Create and apply tag"
+                            >
+                              <Plus className="h-3.5 w-3.5" />
+                            </button>
+                          </form>
+
+                          <div className="max-h-40 space-y-0.5 overflow-y-auto">
+                            {availableTagNames.length === 0 ? (
+                              <p className="py-2 text-center text-[10px] text-slate-400">
+                                Type a name above to create a tag.
+                              </p>
+                            ) : (
+                              availableTagNames.map((tagName) => {
+                                const appliedCount = selectedSnapshots.filter((c) =>
+                                  (c.tags ?? []).includes(tagName)
+                                ).length;
+                                const allHave =
+                                  selectedSnapshots.length > 0 &&
+                                  appliedCount === selectedSnapshots.length;
+                                return (
+                                  <button
+                                    key={tagName}
+                                    type="button"
+                                    onClick={() =>
+                                      handleBatchSetTag(tagName, allHave ? 'remove' : 'add')
+                                    }
+                                    className="flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-[11px] transition-colors hover:bg-slate-100 dark:hover:bg-slate-800"
+                                  >
+                                    <span className="flex min-w-0 items-center gap-1.5 text-slate-800 dark:text-slate-200">
+                                      {allHave ? (
+                                        <CheckSquare className="h-3.5 w-3.5 shrink-0 text-blue-600 dark:text-blue-400" />
+                                      ) : (
+                                        <Square className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                                      )}
+                                      <span className="truncate">{tagName}</span>
+                                    </span>
+                                    {appliedCount > 0 && (
+                                      <span className="font-mono text-[10px] text-slate-400 tabular-nums">
+                                        {appliedCount}/{selectedSnapshots.length}
+                                      </span>
+                                    )}
+                                  </button>
+                                );
+                              })
+                            )}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Archive / Restore */}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const restore = folderFilter === 'archived';
+                        applyBatchTransform(
+                          selectedConvIds,
+                          (c) => ({ ...c, archived: !restore, unread: restore ? c.unread : false }),
+                          restore
+                            ? `Restored ${selectedConvIds.length} thread${selectedConvIds.length === 1 ? '' : 's'} to Active`
+                            : `Archived ${selectedConvIds.length} thread${selectedConvIds.length === 1 ? '' : 's'}`
+                        );
+                      }}
+                      className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-[10px] font-semibold text-slate-700 transition-colors hover:border-blue-300 hover:text-blue-700 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-200 dark:hover:border-blue-500 dark:hover:text-blue-300"
+                    >
+                      {folderFilter === 'archived' ? (
+                        <>
+                          <ArchiveRestore className="h-3 w-3" />
+                          Restore
+                        </>
+                      ) : (
+                        <>
+                          <Archive className="h-3 w-3" />
+                          Archive
+                        </>
+                      )}
+                    </button>
+
+                    {/* Lead Score */}
+                    <select
+                      aria-label="Bulk set lead score"
+                      defaultValue=""
+                      onChange={(e) => {
+                        const val = e.target.value as LeadScore;
+                        if (!val) return;
+                        applyBatchTransform(
+                          selectedConvIds,
+                          (c) => ({ ...c, leadScore: val }),
+                          `Set ${selectedConvIds.length} thread${selectedConvIds.length === 1 ? '' : 's'} to ${val}`
+                        );
+                        e.target.value = '';
+                      }}
+                      className="rounded-md border border-slate-200 bg-white px-1.5 py-1 text-[10px] font-semibold text-slate-700 focus:outline-none dark:border-slate-600 dark:bg-slate-900 dark:text-slate-200"
+                    >
+                      <option value="">Score...</option>
+                      <option value="Hot">Hot</option>
+                      <option value="Warm">Warm</option>
+                      <option value="Cold">Cold</option>
+                    </select>
+
+                    {/* Inline Confirmed Delete */}
+                    {onDeleteConversations && (
+                      confirmBulkDelete ? (
+                        <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={handleBatchDelete}
+                            className="rounded-md bg-rose-600 px-2 py-1 text-[10px] font-semibold text-white hover:bg-rose-700"
+                          >
+                            Confirm ({selectedConvIds.length})
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmBulkDelete(false)}
+                            className="rounded-md px-1.5 py-1 text-[10px] font-medium text-slate-500 hover:text-slate-800 dark:text-slate-400"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setConfirmBulkDelete(true);
+                            setShowBulkTagMenu(false);
+                          }}
+                          className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-2 py-1 text-[10px] font-semibold text-rose-700 hover:bg-rose-100 dark:border-rose-800 dark:bg-rose-950/60 dark:text-rose-300"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                          Delete
+                        </button>
+                      )
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
 
-          <div className="max-h-[320px] flex-1 divide-y divide-slate-100 overflow-y-auto lg:max-h-[560px]">
+          <div className="max-h-[320px] flex-1 divide-y divide-slate-100 overflow-y-auto lg:max-h-[560px] dark:divide-slate-800">
             {filteredConversations.length === 0 ? (
-              <div className="px-4 py-10 text-center text-xs text-slate-500">
-                No conversations match this channel filter.
+              <div className="px-4 py-10 text-center text-xs text-slate-500 dark:text-slate-400">
+                {folderFilter === 'archived'
+                  ? 'No archived conversations yet.'
+                  : folderFilter === 'unread'
+                    ? 'All caught up — no unread messages.'
+                    : 'No conversations match the current filters.'}
               </div>
             ) : (
-              filteredConversations.map((conv) => {
+              filteredConversations.map((conv, index) => {
                 const ChannelIcon = getChannelIcon(conv.channel);
                 const lastMsg = conv.messages[conv.messages.length - 1];
                 const isSelected = activeConversation?.id === conv.id;
+                const isChecked = selectedConvIds.includes(conv.id);
+                const showCheckbox = bulkMode || selectedConvIds.length > 0;
+                const convTags = conv.tags ?? [];
                 return (
-                  <button
+                  <div
                     key={conv.id}
-                    type="button"
-                    onClick={() => {
-                      setSelectedId(conv.id);
-                      setApiError(null);
-                      if (conv.unread) {
-                        onUpdateConversation({ ...conv, unread: false });
-                      }
-                    }}
-                    className={`block w-full p-4 text-left transition-colors ${
-                      isSelected ? 'bg-blue-50/75' : 'hover:bg-slate-50/70'
+                    className={`group flex items-start gap-2.5 p-4 transition-colors ${
+                      isChecked
+                        ? 'bg-blue-50 dark:bg-blue-950/40'
+                        : isSelected
+                          ? 'bg-blue-50/75 dark:bg-slate-800/80'
+                          : 'hover:bg-slate-50/70 dark:hover:bg-slate-800/40'
                     }`}
                   >
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-slate-900 font-display text-xs font-semibold text-white">
-                          {conv.initials}
+                    <button
+                      type="button"
+                      aria-label={isChecked ? `Deselect ${conv.customerName}` : `Select ${conv.customerName}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        toggleConversationSelection(conv.id, index, e.shiftKey);
+                      }}
+                      className={`mt-1 shrink-0 text-slate-400 transition-opacity hover:text-blue-600 ${
+                        showCheckbox ? 'opacity-100' : 'opacity-40 group-hover:opacity-100 focus:opacity-100'
+                      }`}
+                    >
+                      {isChecked ? (
+                        <CheckSquare className="h-4 w-4 text-blue-600 dark:text-blue-400" />
+                      ) : (
+                        <Square className="h-4 w-4" />
+                      )}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        if (bulkMode || e.shiftKey) {
+                          toggleConversationSelection(conv.id, index, e.shiftKey);
+                          return;
+                        }
+                        setSelectedId(conv.id);
+                        setApiError(null);
+                        if (conv.unread) {
+                          onUpdateConversation({ ...conv, unread: false });
+                        }
+                      }}
+                      className="block min-w-0 flex-1 text-left"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-slate-900 font-display text-xs font-semibold text-white dark:bg-blue-600">
+                            {conv.initials}
+                          </div>
+                          <div className="min-w-0">
+                            <p className="truncate font-display text-xs font-semibold text-slate-900 dark:text-slate-100">
+                              {conv.customerName}
+                              {conv.unread && (
+                                <span className="ml-1.5 font-sans text-[10px] font-semibold text-blue-600 dark:text-blue-400">
+                                  New
+                                </span>
+                              )}
+                            </p>
+                            <p className="truncate text-[11px] text-slate-500 dark:text-slate-400">{conv.company}</p>
+                          </div>
                         </div>
-                        <div className="min-w-0">
-                          <p className="truncate font-display text-xs font-semibold text-slate-900">
-                            {conv.customerName}
-                          </p>
-                          <p className="truncate text-[11px] text-slate-500">{conv.company}</p>
-                        </div>
-                      </div>
-                      <span className="shrink-0 text-[11px] text-slate-400">
-                        {conv.lastMessageTime}
-                      </span>
-                    </div>
-
-                    <p className="mt-2 line-clamp-2 text-xs text-slate-600">
-                      {lastMsg?.text ?? 'No messages yet'}
-                    </p>
-
-                    <div className="mt-2 flex items-center justify-between text-[11px]">
-                      <span className="inline-flex items-center gap-1 text-slate-500">
-                        <ChannelIcon className="h-3 w-3" />
-                        {conv.channel}
-                      </span>
-                      <span className={`font-semibold ${getScoreTextColor(conv.leadScore)}`}>
-                        {conv.leadScore}
-                      </span>
-                    </div>
-
-                    {conv.aiSummary && (
-                      <div className="mt-1.5 flex items-center gap-1 text-[10px] font-medium text-blue-700">
-                        <ScrollText className="h-3 w-3 shrink-0" />
-                        <span className="truncate">
-                          Brief: {conv.aiSummary.sentiment} · {conv.aiSummary.nextSteps.filter((s) => s.completed).length}/{conv.aiSummary.nextSteps.length} steps
+                        <span className="shrink-0 text-[11px] text-slate-400">
+                          {conv.lastMessageTime}
                         </span>
                       </div>
-                    )}
-                  </button>
+
+                      <p className="mt-2 line-clamp-2 text-xs text-slate-600 dark:text-slate-300">
+                        {lastMsg?.text ?? 'No messages yet'}
+                      </p>
+
+                      <div className="mt-2 flex items-center justify-between text-[11px]">
+                        <span className="inline-flex items-center gap-1 text-slate-500 dark:text-slate-400">
+                          <ChannelIcon className="h-3 w-3" />
+                          {conv.channel}
+                        </span>
+                        <span className={`font-semibold ${getScoreTextColor(conv.leadScore)}`}>
+                          {conv.leadScore}
+                        </span>
+                      </div>
+
+                      {convTags.length > 0 && (
+                        <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] font-medium text-slate-500 dark:text-slate-400">
+                          <Tag className="h-2.5 w-2.5 shrink-0 text-slate-400" />
+                          <span className="truncate">{convTags.slice(0, 3).join(' · ')}{convTags.length > 3 ? ` +${convTags.length - 3}` : ''}</span>
+                        </div>
+                      )}
+
+                      {conv.aiSummary && (
+                        <div className="mt-1.5 flex items-center gap-1 text-[10px] font-medium text-blue-700 dark:text-blue-400">
+                          <ScrollText className="h-3 w-3 shrink-0" />
+                          <span className="truncate">
+                            Brief: {conv.aiSummary.sentiment} · {conv.aiSummary.nextSteps.filter((s) => s.completed).length}/{conv.aiSummary.nextSteps.length} steps
+                          </span>
+                        </div>
+                      )}
+                    </button>
+                  </div>
                 );
               })
             )}
@@ -708,30 +1386,58 @@ export const InboxModule: React.FC<InboxModuleProps> = ({
                 <div className="flex flex-wrap items-center gap-2 shrink-0">
                   <button
                     type="button"
+                    onClick={() => {
+                      const nextArchived = !activeConversation.archived;
+                      applyBatchTransform(
+                        [activeConversation.id],
+                        (c) => ({ ...c, archived: nextArchived, unread: nextArchived ? false : c.unread }),
+                        nextArchived
+                          ? `Archived ${activeConversation.customerName}`
+                          : `Restored ${activeConversation.customerName} to Active`,
+                        false
+                      );
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                    title={activeConversation.archived ? 'Restore to Active Inbox' : 'Archive conversation'}
+                  >
+                    {activeConversation.archived ? (
+                      <>
+                        <ArchiveRestore className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400" />
+                        Restore
+                      </>
+                    ) : (
+                      <>
+                        <Archive className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400" />
+                        Archive
+                      </>
+                    )}
+                  </button>
+                  <button
+                    type="button"
                     disabled={isSummarizing}
                     onClick={handleSummarizeConversation}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700 disabled:opacity-60 whitespace-nowrap"
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700 disabled:opacity-60 whitespace-nowrap dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:border-blue-600 dark:hover:bg-blue-950/40 dark:hover:text-blue-300"
                   >
                     {isSummarizing ? (
                       <Loader2 className="h-3.5 w-3.5 animate-spin text-blue-600" />
                     ) : (
-                      <ScrollText className="h-3.5 w-3.5 text-blue-600" />
+                      <ScrollText className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
                     )}
                     {activeSummary ? 'Refresh Summary' : 'Summarize'}
                   </button>
                   <button
                     type="button"
                     onClick={() => setShowTemplateModal(true)}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap"
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
                   >
-                    <FileText className="h-3.5 w-3.5 text-slate-500" />
+                    <FileText className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400" />
                     Templates
                   </button>
                   <button
                     type="button"
                     disabled={isGenerating}
                     onClick={handleManualAiDraft}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-700 transition-colors hover:bg-blue-100 disabled:opacity-60 whitespace-nowrap"
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-700 transition-colors hover:bg-blue-100 disabled:opacity-60 whitespace-nowrap dark:border-blue-800 dark:bg-blue-950/60 dark:text-blue-300 dark:hover:bg-blue-900/60"
                   >
                     {isGenerating ? (
                       <Loader2 className="h-3.5 w-3.5 animate-spin" />

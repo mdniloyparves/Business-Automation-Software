@@ -7,11 +7,13 @@ import {
   Plus,
   Printer,
   ReceiptText,
+  Sparkles,
   Trash2,
   Video,
   X,
 } from 'lucide-react';
 import { computeInvoiceTotal, formatCurrency } from '../data/demoData';
+import { computeDaysRelative, InvoiceReminderModal } from './InvoiceReminderModal';
 import {
   convertFromUsd,
   convertToUsd,
@@ -21,7 +23,9 @@ import {
 import type {
   Appointment,
   AppointmentStatus,
+  CrmLead,
   CurrencyCode,
+  InboxConversation,
   Invoice,
   InvoiceLineItem,
   InvoiceStatus,
@@ -33,6 +37,8 @@ interface BillingBookingsModuleProps {
   currency?: CurrencyCode;
   invoices: Invoice[];
   appointments: Appointment[];
+  leads?: CrmLead[];
+  conversations?: InboxConversation[];
   onAddInvoice: (invoice: Invoice) => void;
   onUpdateInvoiceStatus: (id: string, status: InvoiceStatus) => void;
   onSendPaymentReminder: (id: string) => void;
@@ -43,9 +49,9 @@ interface BillingBookingsModuleProps {
 }
 
 function getInvoiceStatusClass(status: InvoiceStatus) {
-  if (status === 'Paid') return 'bg-emerald-50 text-emerald-700 border-emerald-200';
-  if (status === 'Overdue') return 'bg-rose-50 text-rose-700 border-rose-200';
-  return 'bg-amber-50 text-amber-800 border-amber-200';
+  if (status === 'Paid') return 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:border-emerald-800/70 dark:bg-emerald-950/50 dark:text-emerald-300';
+  if (status === 'Overdue') return 'bg-rose-50 text-rose-700 border-rose-200 dark:border-rose-800/70 dark:bg-rose-950/50 dark:text-rose-300';
+  return 'bg-amber-50 text-amber-800 border-amber-200 dark:border-amber-800/70 dark:bg-amber-950/50 dark:text-amber-300';
 }
 
 export const BillingBookingsModule: React.FC<BillingBookingsModuleProps> = ({
@@ -54,6 +60,8 @@ export const BillingBookingsModule: React.FC<BillingBookingsModuleProps> = ({
   currency = 'USD',
   invoices,
   appointments,
+  leads = [],
+  conversations = [],
   onAddInvoice,
   onUpdateInvoiceStatus,
   onSendPaymentReminder,
@@ -68,6 +76,7 @@ export const BillingBookingsModule: React.FC<BillingBookingsModuleProps> = ({
   const [showInvoiceModal, setShowInvoiceModal] = useState(false);
   const [showBookingModal, setShowBookingModal] = useState(false);
   const [previewInvoice, setPreviewInvoice] = useState<Invoice | null>(null);
+  const [aiReminderInvoice, setAiReminderInvoice] = useState<Invoice | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
   // Invoice Generator state
@@ -117,6 +126,21 @@ export const BillingBookingsModule: React.FC<BillingBookingsModuleProps> = ({
     () => invoices.filter((inv) => statusFilter === 'All' || inv.status === statusFilter),
     [invoices, statusFilter]
   );
+
+  const overdueInvoicesCount = useMemo(
+    () => invoices.filter((inv) => inv.status === 'Overdue').length,
+    [invoices]
+  );
+
+  const mostUrgentUnpaidInvoice = useMemo(() => {
+    const unpaid = invoices.filter((inv) => inv.status !== 'Paid');
+    if (unpaid.length === 0) return null;
+    return [...unpaid].sort((a, b) => {
+      if (a.status === 'Overdue' && b.status !== 'Overdue') return -1;
+      if (b.status === 'Overdue' && a.status !== 'Overdue') return 1;
+      return computeDaysRelative(b.dueDate) - computeDaysRelative(a.dueDate);
+    })[0];
+  }, [invoices]);
 
   const modalSubtotal = invItems.reduce((acc, item) => acc + item.quantity * item.unitPrice, 0);
   const modalTotal = modalSubtotal * (1 + invTaxRate / 100);
@@ -209,14 +233,28 @@ export const BillingBookingsModule: React.FC<BillingBookingsModuleProps> = ({
         </div>
 
         {activeTab === 'invoices' ? (
-          <button
-            type="button"
-            onClick={() => setShowInvoiceModal(true)}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-blue-700 whitespace-nowrap"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            Quick Invoice Generator
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            {mostUrgentUnpaidInvoice && (
+              <button
+                type="button"
+                onClick={() => setAiReminderInvoice(mostUrgentUnpaidInvoice)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3.5 py-2 text-xs font-semibold text-indigo-700 transition-colors hover:bg-indigo-100 whitespace-nowrap dark:border-indigo-800/70 dark:bg-indigo-950/60 dark:text-indigo-300 dark:hover:bg-indigo-900/60"
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                {overdueInvoicesCount > 0
+                  ? `AI Overdue Assistant (${overdueInvoicesCount})`
+                  : 'AI Follow-Up Assistant'}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setShowInvoiceModal(true)}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-blue-700 whitespace-nowrap"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Quick Invoice Generator
+            </button>
+          </div>
         ) : (
           <button
             type="button"
@@ -240,31 +278,31 @@ export const BillingBookingsModule: React.FC<BillingBookingsModuleProps> = ({
         <>
           {/* Summary Strip */}
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-            <div className="rounded-xl border border-slate-200 bg-white p-5">
-              <p className="text-xs font-medium text-slate-500">Collected (Paid)</p>
-              <p className="mt-2 font-mono text-2xl font-semibold text-emerald-700 tabular-nums">
+            <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+              <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Collected (Paid)</p>
+              <p className="mt-2 font-mono text-2xl font-semibold text-emerald-700 tabular-nums dark:text-emerald-400">
                 {formatCurrency(totals.paid, currency)}
               </p>
             </div>
-            <div className="rounded-xl border border-slate-200 bg-white p-5">
-              <p className="text-xs font-medium text-slate-500">Awaiting Payment (Pending)</p>
-              <p className="mt-2 font-mono text-2xl font-semibold text-amber-700 tabular-nums">
+            <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+              <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Awaiting Payment (Pending)</p>
+              <p className="mt-2 font-mono text-2xl font-semibold text-amber-700 tabular-nums dark:text-amber-400">
                 {formatCurrency(totals.pending, currency)}
               </p>
             </div>
-            <div className="rounded-xl border border-slate-200 bg-white p-5">
-              <p className="text-xs font-medium text-slate-500">Past Due (Overdue)</p>
-              <p className="mt-2 font-mono text-2xl font-semibold text-rose-700 tabular-nums">
+            <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+              <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Past Due (Overdue)</p>
+              <p className="mt-2 font-mono text-2xl font-semibold text-rose-700 tabular-nums dark:text-rose-400">
                 {formatCurrency(totals.overdue, currency)}
               </p>
             </div>
           </div>
 
           {/* Invoice Table */}
-          <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 px-6 py-4">
-              <h2 className="font-display text-sm font-semibold text-slate-900">Invoices</h2>
-              <div className="inline-flex items-center gap-1 rounded-lg bg-slate-100 p-1">
+          <div className="overflow-hidden rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 px-6 py-4 dark:border-slate-800">
+              <h2 className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100">Invoices</h2>
+              <div className="inline-flex items-center gap-1 rounded-lg bg-slate-100 p-1 dark:bg-slate-800">
                 {(['All', 'Paid', 'Pending', 'Overdue'] as const).map((st) => (
                   <button
                     key={st}
@@ -272,8 +310,8 @@ export const BillingBookingsModule: React.FC<BillingBookingsModuleProps> = ({
                     onClick={() => setStatusFilter(st)}
                     className={`rounded-md px-3 py-1 text-xs font-semibold transition-colors ${
                       statusFilter === st
-                        ? 'bg-white text-slate-900 shadow-sm'
-                        : 'text-slate-600 hover:text-slate-900'
+                        ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-700 dark:text-slate-100'
+                        : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
                     }`}
                   >
                     {st}
@@ -290,7 +328,7 @@ export const BillingBookingsModule: React.FC<BillingBookingsModuleProps> = ({
               <div className="overflow-x-auto">
                 <table className="w-full min-w-[780px] border-collapse text-left text-xs">
                   <thead>
-                    <tr className="border-b border-slate-200 bg-slate-50/70 text-slate-500">
+                    <tr className="border-b border-slate-200 bg-slate-50/70 text-slate-500 dark:border-slate-800 dark:bg-slate-800/50 dark:text-slate-400">
                       <th className="px-6 py-3 font-medium">Invoice</th>
                       <th className="px-4 py-3 font-medium">Client</th>
                       <th className="px-4 py-3 font-medium">Due Date</th>
@@ -299,18 +337,40 @@ export const BillingBookingsModule: React.FC<BillingBookingsModuleProps> = ({
                       <th className="px-6 py-3 text-right font-medium">Actions</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-100">
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                     {filteredInvoices.map((inv) => (
-                      <tr key={inv.id} className="hover:bg-slate-50/60">
-                        <td className="px-6 py-3.5 font-mono font-semibold text-slate-900 tabular-nums">
+                      <tr key={inv.id} className="hover:bg-slate-50/60 dark:hover:bg-slate-800/40">
+                        <td className="px-6 py-3.5 font-mono font-semibold text-slate-900 tabular-nums dark:text-slate-100">
                           {inv.invoiceNumber}
                         </td>
                         <td className="px-4 py-3.5">
-                          <p className="font-medium text-slate-900">{inv.clientName}</p>
-                          <p className="text-[11px] text-slate-500">{inv.clientEmail}</p>
+                          <p className="font-medium text-slate-900 dark:text-slate-100">{inv.clientName}</p>
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400">{inv.clientEmail}</p>
                         </td>
-                        <td className="px-4 py-3.5 font-mono text-slate-600 tabular-nums">
+                        <td className="px-4 py-3.5 font-mono text-slate-600 tabular-nums dark:text-slate-300">
                           {inv.dueDate}
+                          {inv.status !== 'Paid' && (() => {
+                            const rel = computeDaysRelative(inv.dueDate);
+                            if (rel > 0) {
+                              return (
+                                <p className="font-sans text-[11px] font-medium text-rose-600 dark:text-rose-400">
+                                  {rel} day{rel === 1 ? '' : 's'} overdue
+                                </p>
+                              );
+                            }
+                            if (rel === 0) {
+                              return (
+                                <p className="font-sans text-[11px] font-medium text-amber-700 dark:text-amber-400">
+                                  Due today
+                                </p>
+                              );
+                            }
+                            return (
+                              <p className="font-sans text-[11px] text-slate-400">
+                                Due in {Math.abs(rel)} day{Math.abs(rel) === 1 ? '' : 's'}
+                              </p>
+                            );
+                          })()}
                           {inv.remindersSent > 0 && (
                             <p className="font-sans text-[11px] text-slate-400">
                               {inv.remindersSent} reminder{inv.remindersSent > 1 ? 's' : ''} sent
@@ -326,7 +386,7 @@ export const BillingBookingsModule: React.FC<BillingBookingsModuleProps> = ({
                             {inv.status}
                           </span>
                         </td>
-                        <td className="px-4 py-3.5 text-right font-mono font-semibold text-slate-900 tabular-nums">
+                        <td className="px-4 py-3.5 text-right font-mono font-semibold text-slate-900 tabular-nums dark:text-slate-100">
                           {formatCurrency(computeInvoiceTotal(inv), currency)}
                         </td>
                         <td className="px-6 py-3.5">
@@ -345,13 +405,21 @@ export const BillingBookingsModule: React.FC<BillingBookingsModuleProps> = ({
                               <>
                                 <button
                                   type="button"
+                                  onClick={() => setAiReminderInvoice(inv)}
+                                  className="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-2.5 py-1.5 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-100 whitespace-nowrap dark:border-indigo-800/70 dark:bg-indigo-950/60 dark:text-indigo-300 dark:hover:bg-indigo-900/60"
+                                >
+                                  <Sparkles className="h-3 w-3" />
+                                  AI Follow-Up
+                                </button>
+                                <button
+                                  type="button"
                                   onClick={() => {
                                     onSendPaymentReminder(inv.id);
                                     showNotice(
                                       `Payment reminder sent to ${inv.clientEmail} for ${inv.invoiceNumber}.`
                                     );
                                   }}
-                                  className="inline-flex items-center gap-1 rounded-md border border-blue-200 bg-blue-50 px-2.5 py-1.5 text-[11px] font-semibold text-blue-700 hover:bg-blue-100 whitespace-nowrap"
+                                  className="inline-flex items-center gap-1 rounded-md border border-blue-200 bg-blue-50 px-2.5 py-1.5 text-[11px] font-semibold text-blue-700 hover:bg-blue-100 whitespace-nowrap dark:border-blue-800/70 dark:bg-blue-950/60 dark:text-blue-300 dark:hover:bg-blue-900/60"
                                 >
                                   <BellRing className="h-3 w-3" />
                                   Send Reminder
@@ -801,6 +869,7 @@ export const BillingBookingsModule: React.FC<BillingBookingsModuleProps> = ({
         );
         const taxAmount = subtotal * (previewInvoice.taxRate / 100);
         const total = subtotal + taxAmount;
+        const daysRel = computeDaysRelative(previewInvoice.dueDate);
         return (
           <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
             <div
@@ -810,15 +879,15 @@ export const BillingBookingsModule: React.FC<BillingBookingsModuleProps> = ({
             />
             <div
               id="invoice-print-area"
-              className="relative z-10 w-full max-w-2xl rounded-2xl border border-slate-200 bg-white p-8 shadow-2xl"
+              className="relative z-10 w-full max-w-2xl rounded-2xl border border-slate-200 bg-white p-8 shadow-2xl dark:border-slate-700 dark:bg-slate-900 print:border-0 print:bg-white print:shadow-none"
             >
-              <div className="flex items-start justify-between border-b border-slate-200 pb-6">
+              <div className="flex items-start justify-between border-b border-slate-200 pb-6 dark:border-slate-800">
                 <div>
-                  <p className="font-display text-sm font-bold text-blue-700">
+                  <p className="font-display text-sm font-bold text-blue-700 dark:text-blue-400">
                     {organizationName}
                   </p>
-                  <p className="text-xs text-slate-500">{organizationEmail}</p>
-                  <h2 className="mt-4 font-display text-2xl font-bold tracking-tight text-slate-900">
+                  <p className="text-xs text-slate-500 dark:text-slate-400">{organizationEmail}</p>
+                  <h2 className="mt-4 font-display text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
                     Invoice {previewInvoice.invoiceNumber}
                   </h2>
                 </div>
@@ -826,7 +895,7 @@ export const BillingBookingsModule: React.FC<BillingBookingsModuleProps> = ({
                   <button
                     type="button"
                     onClick={() => setPreviewInvoice(null)}
-                    className="no-print mb-3 rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                    className="no-print mb-3 rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
                     aria-label="Close invoice preview"
                   >
                     <X className="h-4 w-4" />
@@ -845,51 +914,69 @@ export const BillingBookingsModule: React.FC<BillingBookingsModuleProps> = ({
 
               <div className="mt-6 grid grid-cols-2 gap-6 text-xs">
                 <div>
-                  <p className="font-medium text-slate-500">Billed To</p>
-                  <p className="mt-1 font-display text-sm font-semibold text-slate-900">
+                  <p className="font-medium text-slate-500 dark:text-slate-400">Billed To</p>
+                  <p className="mt-1 font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
                     {previewInvoice.clientName}
                   </p>
-                  <p className="text-slate-600">{previewInvoice.clientEmail}</p>
+                  <p className="text-slate-600 dark:text-slate-300">{previewInvoice.clientEmail}</p>
                 </div>
                 <div className="text-right space-y-1">
-                  <p className="text-slate-500">
+                  <p className="text-slate-500 dark:text-slate-400">
                     Issue Date:{' '}
-                    <span className="font-mono font-medium text-slate-900 tabular-nums">
+                    <span className="font-mono font-medium text-slate-900 tabular-nums dark:text-slate-100">
                       {previewInvoice.issueDate}
                     </span>
                   </p>
-                  <p className="text-slate-500">
+                  <p className="text-slate-500 dark:text-slate-400">
                     Due Date:{' '}
-                    <span className="font-mono font-medium text-slate-900 tabular-nums">
+                    <span className="font-mono font-medium text-slate-900 tabular-nums dark:text-slate-100">
                       {previewInvoice.dueDate}
                     </span>
                   </p>
+                  {previewInvoice.status !== 'Paid' && (
+                    <p
+                      className={`no-print text-[11px] font-medium tabular-nums ${
+                        daysRel > 0
+                          ? 'text-rose-600 dark:text-rose-400'
+                          : 'text-amber-700 dark:text-amber-400'
+                      }`}
+                    >
+                      {daysRel > 0
+                        ? `${daysRel} day${daysRel === 1 ? '' : 's'} overdue`
+                        : daysRel === 0
+                          ? 'Due today'
+                          : `Due in ${Math.abs(daysRel)} day${Math.abs(daysRel) === 1 ? '' : 's'}`}
+                      {previewInvoice.remindersSent > 0
+                        ? ` · ${previewInvoice.remindersSent} reminder${previewInvoice.remindersSent === 1 ? '' : 's'} sent`
+                        : ''}
+                    </p>
+                  )}
                 </div>
               </div>
 
-              <div className="mt-6 overflow-hidden rounded-lg border border-slate-200">
+              <div className="mt-6 overflow-hidden rounded-lg border border-slate-200 dark:border-slate-700">
                 <table className="w-full border-collapse text-left text-xs">
                   <thead>
-                    <tr className="border-b border-slate-200 bg-slate-50 text-slate-500">
+                    <tr className="border-b border-slate-200 bg-slate-50 text-slate-500 dark:border-slate-700 dark:bg-slate-800/70 dark:text-slate-400">
                       <th className="px-4 py-2.5 font-medium">Description</th>
                       <th className="px-3 py-2.5 text-right font-medium">Qty</th>
                       <th className="px-3 py-2.5 text-right font-medium">Rate</th>
                       <th className="px-4 py-2.5 text-right font-medium">Amount</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-100">
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                     {previewInvoice.items.map((item) => (
                       <tr key={item.id}>
-                        <td className="px-4 py-3 font-medium text-slate-900">
+                        <td className="px-4 py-3 font-medium text-slate-900 dark:text-slate-100">
                           {item.description}
                         </td>
-                        <td className="px-3 py-3 text-right font-mono text-slate-600 tabular-nums">
+                        <td className="px-3 py-3 text-right font-mono text-slate-600 tabular-nums dark:text-slate-300">
                           {item.quantity}
                         </td>
-                        <td className="px-3 py-3 text-right font-mono text-slate-600 tabular-nums">
+                        <td className="px-3 py-3 text-right font-mono text-slate-600 tabular-nums dark:text-slate-300">
                           {formatCurrency(item.unitPrice, currency)}
                         </td>
-                        <td className="px-4 py-3 text-right font-mono font-semibold text-slate-900 tabular-nums">
+                        <td className="px-4 py-3 text-right font-mono font-semibold text-slate-900 tabular-nums dark:text-slate-100">
                           {formatCurrency(item.quantity * item.unitPrice, currency)}
                         </td>
                       </tr>
@@ -900,32 +987,50 @@ export const BillingBookingsModule: React.FC<BillingBookingsModuleProps> = ({
 
               <div className="mt-5 flex justify-end">
                 <div className="w-60 space-y-1.5 text-xs">
-                  <div className="flex justify-between text-slate-600">
+                  <div className="flex justify-between text-slate-600 dark:text-slate-400">
                     <span>Subtotal</span>
                     <span className="font-mono tabular-nums">{formatCurrency(subtotal, currency)}</span>
                   </div>
-                  <div className="flex justify-between text-slate-600">
+                  <div className="flex justify-between text-slate-600 dark:text-slate-400">
                     <span>Tax ({previewInvoice.taxRate}%)</span>
                     <span className="font-mono tabular-nums">{formatCurrency(taxAmount, currency)}</span>
                   </div>
-                  <div className="flex justify-between border-t border-slate-200 pt-2 text-sm font-bold text-slate-900">
+                  <div className="flex justify-between border-t border-slate-200 pt-2 text-sm font-bold text-slate-900 dark:border-slate-700 dark:text-slate-100">
                     <span>Total Due ({currencyMeta.code})</span>
-                    <span className="font-mono text-blue-700 tabular-nums">
+                    <span className="font-mono text-blue-700 tabular-nums dark:text-blue-400">
                       {formatCurrency(total, currency)}
                     </span>
                   </div>
                 </div>
               </div>
 
-              <div className="no-print mt-8 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-5">
-                <p className="text-[11px] text-slate-500">
-                  Use Print / Save PDF to download a clean client copy.
+              <div className="no-print mt-8 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-5 dark:border-slate-800">
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  {previewInvoice.status !== 'Paid'
+                    ? 'Draft a personalized follow-up email with Gemini AI or save a PDF copy.'
+                    : 'Use Print / Save PDF to download a clean client copy.'}
                 </p>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  {previewInvoice.status !== 'Paid' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const target = previewInvoice;
+                        setPreviewInvoice(null);
+                        setAiReminderInvoice(target);
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3.5 py-2 text-xs font-semibold text-indigo-700 transition-colors hover:bg-indigo-100 whitespace-nowrap dark:border-indigo-800/70 dark:bg-indigo-950/60 dark:text-indigo-300 dark:hover:bg-indigo-900/60"
+                    >
+                      <Sparkles className="h-3.5 w-3.5" />
+                      {previewInvoice.status === 'Overdue'
+                        ? 'Draft Overdue Follow-Up'
+                        : 'Draft AI Follow-Up'}
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => window.print()}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-blue-700"
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-blue-700 whitespace-nowrap"
                   >
                     <Printer className="h-3.5 w-3.5" />
                     Download / Print PDF
@@ -933,7 +1038,7 @@ export const BillingBookingsModule: React.FC<BillingBookingsModuleProps> = ({
                   <button
                     type="button"
                     onClick={() => setPreviewInvoice(null)}
-                    className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                    className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
                   >
                     Close
                   </button>
@@ -943,6 +1048,26 @@ export const BillingBookingsModule: React.FC<BillingBookingsModuleProps> = ({
           </div>
         );
       })()}
+
+      {aiReminderInvoice && (
+        <InvoiceReminderModal
+          invoice={aiReminderInvoice}
+          allInvoices={invoices}
+          leads={leads}
+          conversations={conversations}
+          appointments={appointments}
+          organizationName={organizationName}
+          currency={currency}
+          onSelectInvoice={(next) => setAiReminderInvoice(next)}
+          onClose={() => setAiReminderInvoice(null)}
+          onMarkReminderSent={(invoiceId, channel) => {
+            onSendPaymentReminder(invoiceId);
+            showNotice(
+              `${channel} follow-up logged for ${aiReminderInvoice.invoiceNumber} (${aiReminderInvoice.clientEmail}).`
+            );
+          }}
+        />
+      )}
     </div>
   );
 };

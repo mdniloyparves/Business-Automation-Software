@@ -33,6 +33,7 @@ import {
 } from 'lucide-react';
 import { WORKFLOW_TEMPLATES, formatCurrency } from '../data/demoData';
 import { WorkflowAnalyticsModal } from './WorkflowAnalyticsModal';
+import { WorkflowPerformanceTab } from './WorkflowPerformanceTab';
 import { WorkflowTemplateGalleryModal } from './WorkflowTemplateGalleryModal';
 import {
   WIRE_COLOR_HEX,
@@ -278,12 +279,41 @@ export const WorkflowBuilderModule: React.FC<WorkflowBuilderModuleProps> = ({
   onRunTestWorkflow,
 }) => {
   const [selectedId, setSelectedId] = useState<string>(workflows[0]?.id ?? '');
+  const [activeTab, setActiveTab] = useState<'builder' | 'analytics'>('builder');
   const [selectedRef, setSelectedRef] = useState<SelectedStepRef | null>(null);
   const [selectedWireId, setSelectedWireId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [testFeedback, setTestFeedback] = useState<string | null>(null);
   const [showTemplates, setShowTemplates] = useState(false);
   const [analyticsWorkflowId, setAnalyticsWorkflowId] = useState<string | null>(null);
+
+  const handleJumpToNode = useCallback(
+    (workflowId: string, stepId: string) => {
+      const targetWf = workflows.find((w) => w.id === workflowId);
+      setSelectedId(workflowId);
+      setActiveTab('builder');
+      if (!targetWf) {
+        setSelectedRef(null);
+        return;
+      }
+      if (targetWf.steps.some((s) => s.id === stepId)) {
+        setSelectedRef({ stepId });
+        return;
+      }
+      for (const s of targetWf.steps) {
+        if (s.yesBranch?.some((child) => child.id === stepId)) {
+          setSelectedRef({ stepId, parentConditionId: s.id, branch: 'yesBranch' });
+          return;
+        }
+        if (s.noBranch?.some((child) => child.id === stepId)) {
+          setSelectedRef({ stepId, parentConditionId: s.id, branch: 'noBranch' });
+          return;
+        }
+      }
+      setSelectedRef(null);
+    },
+    [workflows]
+  );
 
   // Drag-and-drop node reordering state
   const [dragPayload, setDragPayload] = useState<NodeDragPayload | null>(null);
@@ -1382,8 +1412,42 @@ export const WorkflowBuilderModule: React.FC<WorkflowBuilderModuleProps> = ({
   return (
     <div className="space-y-6">
       {/* Top Toolbar */}
-      <div className="flex flex-col items-start justify-between gap-3 sm:flex-row sm:items-center">
+      <div className="flex flex-col items-start justify-between gap-3 lg:flex-row lg:items-center">
         <div className="flex flex-wrap items-center gap-2">
+          <div
+            className="inline-flex items-center rounded-lg border border-slate-200 bg-slate-100 p-1"
+            role="tablist"
+            aria-label="Workflow module view"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'builder'}
+              onClick={() => setActiveTab('builder')}
+              className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                activeTab === 'builder'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <GitBranch className="h-3.5 w-3.5" />
+              Builder
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'analytics'}
+              onClick={() => setActiveTab('analytics')}
+              className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                activeTab === 'analytics'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <BarChart3 className="h-3.5 w-3.5" />
+              Performance Analytics
+            </button>
+          </div>
           <button
             type="button"
             onClick={() => {
@@ -1432,8 +1496,15 @@ export const WorkflowBuilderModule: React.FC<WorkflowBuilderModuleProps> = ({
         </div>
       )}
 
-
-      {/* Main Builder Split */}
+      {activeTab === 'analytics' ? (
+        <WorkflowPerformanceTab
+          workflows={workflows}
+          selectedWorkflowId={activeWorkflow?.id}
+          onJumpToNode={handleJumpToNode}
+          onBrowseTemplates={() => setShowTemplates(true)}
+        />
+      ) : (
+      /* Main Builder Split */
       <div className="grid grid-cols-1 gap-6 xl:grid-cols-12">
         {/* Left: Saved Workflows List */}
         <div className="rounded-xl border border-slate-200 bg-white xl:col-span-4">
@@ -3102,6 +3173,7 @@ export const WorkflowBuilderModule: React.FC<WorkflowBuilderModuleProps> = ({
           )}
         </div>
       </div>
+      )}
 
       {/* Natural-Language AI Workflow Builder Modal */}
       {showAiModal && (

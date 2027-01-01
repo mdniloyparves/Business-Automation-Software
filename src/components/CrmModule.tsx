@@ -6,6 +6,7 @@ import {
   ArrowRight,
   Check,
   CheckCircle2,
+  CheckSquare,
   ChevronDown,
   Copy,
   Download,
@@ -13,6 +14,7 @@ import {
   FileText,
   Filter,
   Flame,
+  LayoutGrid,
   Loader2,
   Mail,
   MessageSquareMore,
@@ -23,6 +25,7 @@ import {
   Search,
   Snowflake,
   Sparkles,
+  Square,
   Sun,
   Tag,
   Trash2,
@@ -46,6 +49,7 @@ import {
 } from './CrmCsvExportModal';
 import {
   buildCsvBlob,
+  buildMultiSectionCsvBlob,
   buildXlsxBlob,
   downloadBlob,
 } from '../utils/crmExport';
@@ -53,6 +57,8 @@ import { CrmProposalModal } from './CrmProposalModal';
 import { CrmScoringRulesModal } from './CrmScoringRulesModal';
 import { CrmTagsModal, getTagStyle } from './CrmTagsModal';
 import { EmailTemplateManagerModal } from './EmailTemplateManagerModal';
+import { LeadEmailSequenceCard } from './LeadEmailSequenceCard';
+import { SalesPitchCoachTab } from './SalesPitchCoachTab';
 import { VoiceRecorderButton } from './VoiceRecorderButton';
 import type {
   Appointment,
@@ -104,6 +110,9 @@ interface CrmModuleProps {
   onUpdateLead: (lead: CrmLead) => void;
   onMoveLeadStage: (leadId: string, nextStage: LeadStage) => void;
   onDeleteLead: (leadId: string) => void;
+  onBulkMoveLeadStage?: (leadIds: string[], nextStage: LeadStage) => void;
+  onBulkUpdateLeadScore?: (leadIds: string[], nextScore: LeadScore) => void;
+  onBulkDeleteLeads?: (leadIds: string[]) => void;
   onCreateInvoiceFromLead: (lead: CrmLead) => void;
   onOpenInbox: () => void;
   onLogAiActivity?: (title: string, detail: string) => void;
@@ -275,10 +284,18 @@ export const CrmModule: React.FC<CrmModuleProps> = ({
   onUpdateLead,
   onMoveLeadStage,
   onDeleteLead,
+  onBulkMoveLeadStage,
+  onBulkUpdateLeadScore,
+  onBulkDeleteLeads,
   onCreateInvoiceFromLead,
   onOpenInbox,
   onLogAiActivity,
 }) => {
+  const [activeCrmTab, setActiveCrmTab] = useState<'board' | 'pitch_coach'>('board');
+  const [bulkMode, setBulkMode] = useState(false);
+  const [selectedLeadIds, setSelectedLeadIds] = useState<string[]>([]);
+  const [confirmBulkDelete, setConfirmBulkDelete] = useState(false);
+  const [pitchCoachLeadId, setPitchCoachLeadId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [scoreFilter, setScoreFilter] = useState<'All' | LeadScore>('All');
   const [ownerFilter, setOwnerFilter] = useState<string>('All');
@@ -615,6 +632,264 @@ export const CrmModule: React.FC<CrmModuleProps> = ({
     setTimeout(() => setCsvNotice(null), 3500);
   };
 
+  const handleExportAnalyticsCsvReport = () => {
+    setShowExportMenu(false);
+    if (filteredLeads.length === 0) {
+      setCsvNotice('No leads match the current filters to export.');
+      setTimeout(() => setCsvNotice(null), 3000);
+      return;
+    }
+
+    const currencyMeta = getCurrencyConfig(currency);
+    const toLocal = (usd: number) => roundCurrencyInput(convertFromUsd(usd, currency), 2);
+    const totalCount = filteredLeads.length;
+    const totalValueUsd = filteredLeads.reduce((sum, l) => sum + l.value, 0);
+    const closedWonLeads = filteredLeads.filter((l) => l.stage === 'Closed Won');
+    const closedWonValueUsd = closedWonLeads.reduce((sum, l) => sum + l.value, 0);
+    const avgDealUsd = totalCount > 0 ? totalValueUsd / totalCount : 0;
+    const winRatePct = totalCount > 0 ? Math.round((closedWonLeads.length / totalCount) * 1000) / 10 : 0;
+
+    // Stage probability weights for executive forecast value
+    const stageWeights: Record<LeadStage, number> = {
+      'New Lead': 0.15,
+      Contacted: 0.35,
+      'Proposal Sent': 0.65,
+      'Closed Won': 1.0,
+    };
+    const weightedForecastUsd = filteredLeads.reduce(
+      (sum, l) => sum + l.value * (stageWeights[l.stage] ?? 0.2),
+      0
+    );
+
+    const activeFiltersList: string[] = [];
+    if (searchQuery.trim()) activeFiltersList.push(`Search: "${searchQuery.trim()}"`);
+    if (scoreFilter !== 'All') activeFiltersList.push(`Score: ${scoreFilter}`);
+    if (ownerFilter !== 'All') activeFiltersList.push(`Owner: ${ownerFilter}`);
+    if (selectedTagIds.length > 0) activeFiltersList.push(`${selectedTagIds.length} tag filter(s)`);
+    const filterSummary =
+      activeFiltersList.length > 0 ? activeFiltersList.join(' | ') : 'All pipeline leads (unfiltered)';
+
+    const generatedAt = new Date();
+    const dateTag = generatedAt.toISOString().split('T')[0];
+
+    const metadataRows: (string | number)[][] = [
+      ['Organization', organizationName],
+      ['Generated At', generatedAt.toLocaleString('en-US')],
+      ['Currency', `${currencyMeta.code} (${currencyMeta.name})`],
+      ['Active Filters', filterSummary],
+      ['Included Leads', totalCount],
+    ];
+
+    const hotCount = filteredLeads.filter((l) => l.score === 'Hot').length;
+    const warmCount = filteredLeads.filter((l) => l.score === 'Warm').length;
+    const coldCount = filteredLeads.filter((l) => l.score === 'Cold').length;
+
+    const kpiSection = {
+      title: 'Executive Pipeline KPIs',
+      headers: ['Metric', 'Value', 'Notes'],
+      rows: [
+        ['Total Leads', totalCount, `${hotCount} Hot · ${warmCount} Warm · ${coldCount} Cold`],
+        [`Total Pipeline Value (${currencyMeta.code})`, toLocal(totalValueUsd), formatCurrency(totalValueUsd, currency)],
+        [`Weighted Forecast Value (${currencyMeta.code})`, toLocal(weightedForecastUsd), 'Stage-weighted expected revenue'],
+        [`Closed Won Revenue (${currencyMeta.code})`, toLocal(closedWonValueUsd), `${closedWonLeads.length} closed-won deals`],
+        ['Win Rate (%)', winRatePct, 'Closed Won divided by total included leads'],
+        [`Average Deal Size (${currencyMeta.code})`, toLocal(avgDealUsd), formatCurrency(avgDealUsd, currency)],
+        ['Active Scoring Rules', scoringRules.filter((r) => r.active).length, `${scoringRules.length} total configured`],
+      ],
+    };
+
+    const stageSection = {
+      title: 'Stage Pipeline & Conversion Breakdown',
+      headers: [
+        'Stage',
+        'Lead Count',
+        'Lead Share (%)',
+        `Total Value (${currencyMeta.code})`,
+        'Value Share (%)',
+        `Avg Deal (${currencyMeta.code})`,
+        'Hot Leads',
+        'Stage Weight (%)',
+      ],
+      rows: STAGES.map((stage) => {
+        const stageLeads = filteredLeads.filter((l) => l.stage === stage);
+        const valUsd = stageLeads.reduce((sum, l) => sum + l.value, 0);
+        const leadShare = totalCount > 0 ? Math.round((stageLeads.length / totalCount) * 1000) / 10 : 0;
+        const valShare = totalValueUsd > 0 ? Math.round((valUsd / totalValueUsd) * 1000) / 10 : 0;
+        const avgUsd = stageLeads.length > 0 ? valUsd / stageLeads.length : 0;
+        const hot = stageLeads.filter((l) => l.score === 'Hot').length;
+        return [
+          stage,
+          stageLeads.length,
+          leadShare,
+          toLocal(valUsd),
+          valShare,
+          toLocal(avgUsd),
+          hot,
+          Math.round(stageWeights[stage] * 100),
+        ];
+      }),
+      summaryRow: [
+        'TOTAL',
+        totalCount,
+        100,
+        toLocal(totalValueUsd),
+        totalValueUsd > 0 ? 100 : 0,
+        toLocal(avgDealUsd),
+        hotCount,
+        '',
+      ],
+    };
+
+    const scoreTiers: LeadScore[] = ['Hot', 'Warm', 'Cold'];
+    const scoreSection = {
+      title: 'Lead Temperature Analytics',
+      headers: [
+        'Score Tier',
+        'Lead Count',
+        'Lead Share (%)',
+        `Total Value (${currencyMeta.code})`,
+        'Value Share (%)',
+        `Avg Deal (${currencyMeta.code})`,
+      ],
+      rows: scoreTiers.map((tier) => {
+        const tierLeads = filteredLeads.filter((l) => l.score === tier);
+        const valUsd = tierLeads.reduce((sum, l) => sum + l.value, 0);
+        return [
+          tier,
+          tierLeads.length,
+          totalCount > 0 ? Math.round((tierLeads.length / totalCount) * 1000) / 10 : 0,
+          toLocal(valUsd),
+          totalValueUsd > 0 ? Math.round((valUsd / totalValueUsd) * 1000) / 10 : 0,
+          tierLeads.length > 0 ? toLocal(valUsd / tierLeads.length) : 0,
+        ];
+      }),
+    };
+
+    const sources = Array.from(new Set(filteredLeads.map((l) => l.source))).sort();
+    const sourceSection = {
+      title: 'Acquisition Source Breakdown',
+      headers: [
+        'Source',
+        'Lead Count',
+        `Total Value (${currencyMeta.code})`,
+        'Value Share (%)',
+        'Hot Leads',
+        'Closed Won',
+      ],
+      rows: sources.map((source) => {
+        const srcLeads = filteredLeads.filter((l) => l.source === source);
+        const valUsd = srcLeads.reduce((sum, l) => sum + l.value, 0);
+        return [
+          source,
+          srcLeads.length,
+          toLocal(valUsd),
+          totalValueUsd > 0 ? Math.round((valUsd / totalValueUsd) * 1000) / 10 : 0,
+          srcLeads.filter((l) => l.score === 'Hot').length,
+          srcLeads.filter((l) => l.stage === 'Closed Won').length,
+        ];
+      }),
+    };
+
+    const owners = Array.from(new Set(filteredLeads.map((l) => l.owner))).sort();
+    const ownerSection = {
+      title: 'Owner Performance Leaderboard',
+      headers: [
+        'Owner',
+        'Lead Count',
+        `Pipeline Value (${currencyMeta.code})`,
+        `Closed Won (${currencyMeta.code})`,
+        'Win Rate (%)',
+        'Hot Leads',
+      ],
+      rows: owners.map((owner) => {
+        const oLeads = filteredLeads.filter((l) => l.owner === owner);
+        const oValUsd = oLeads.reduce((sum, l) => sum + l.value, 0);
+        const oWon = oLeads.filter((l) => l.stage === 'Closed Won');
+        const oWonValUsd = oWon.reduce((sum, l) => sum + l.value, 0);
+        return [
+          owner,
+          oLeads.length,
+          toLocal(oValUsd),
+          toLocal(oWonValUsd),
+          oLeads.length > 0 ? Math.round((oWon.length / oLeads.length) * 1000) / 10 : 0,
+          oLeads.filter((l) => l.score === 'Hot').length,
+        ];
+      }),
+    };
+
+    const leadsSection = {
+      title: 'Lead Pipeline Records (Detailed Data)',
+      headers: [
+        'Name',
+        'Company',
+        'Email',
+        'Phone',
+        `Deal Value (${currencyMeta.code})`,
+        'Stage',
+        'Score',
+        'Source',
+        'Owner',
+        'Created Date',
+        'Last Activity',
+        'Tags',
+        'AI Recommended Stage',
+        'Notes',
+      ],
+      rows: filteredLeads.map((lead) => [
+        lead.name,
+        lead.company,
+        lead.email,
+        lead.phone,
+        toLocal(lead.value),
+        lead.stage,
+        lead.score,
+        lead.source,
+        lead.owner,
+        lead.createdAt || '',
+        lead.lastActivity,
+        (lead.tags ?? [])
+          .map((id) => tagMap.get(id)?.name)
+          .filter((n): n is string => Boolean(n))
+          .join('; '),
+        lead.aiRecommendedStage || '',
+        lead.notes.replace(/\r?\n/g, ' '),
+      ]),
+      summaryRow: [
+        `TOTAL (${totalCount} leads)`,
+        '',
+        '',
+        '',
+        toLocal(totalValueUsd),
+        '',
+        '',
+        '',
+        '',
+        '',
+        '',
+        '',
+        '',
+        '',
+      ],
+    };
+
+    const filename = `crm-pipeline-analytics-${dateTag}.csv`;
+    const blob = buildMultiSectionCsvBlob(
+      'CRM Lead Pipeline & Analytics Report',
+      metadataRows,
+      [kpiSection, stageSection, scoreSection, sourceSection, ownerSection, leadsSection],
+      true
+    );
+    downloadBlob(blob, filename);
+    setCsvNotice(
+      `Exported formatted CSV report (${totalCount} lead${totalCount === 1 ? '' : 's'} + analytics) as ${filename}.`
+    );
+    onLogAiActivity?.(
+      'Exported CRM analytics CSV report',
+      `${totalCount} leads · ${formatCurrency(totalValueUsd, currency)} total (${currencyMeta.code}).`
+    );
+    setTimeout(() => setCsvNotice(null), 4000);
+  };
+
   const handleDownloadSampleCsv = () => {
     const blob = new Blob([SAMPLE_CSV], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
@@ -721,6 +996,72 @@ export const CrmModule: React.FC<CrmModuleProps> = ({
 
   return (
     <div className="space-y-5">
+      {/* Module Sub-navigation Tabs */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div
+          className="inline-flex items-center gap-1 rounded-lg bg-slate-200/70 p-1"
+          role="tablist"
+          aria-label="CRM sections"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeCrmTab === 'board'}
+            onClick={() => setActiveCrmTab('board')}
+            className={`inline-flex items-center gap-2 rounded-md px-4 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
+              activeCrmTab === 'board'
+                ? 'bg-white text-slate-900 shadow-sm'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <LayoutGrid className="h-3.5 w-3.5" />
+            Pipeline Board ({leads.length})
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeCrmTab === 'pitch_coach'}
+            onClick={() => setActiveCrmTab('pitch_coach')}
+            className={`inline-flex items-center gap-2 rounded-md px-4 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
+              activeCrmTab === 'pitch_coach'
+                ? 'bg-white text-slate-900 shadow-sm'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <Phone className="h-3.5 w-3.5 text-blue-600" />
+            Sales Pitch Coach
+          </button>
+        </div>
+
+        {activeCrmTab === 'pitch_coach' && (
+          <p className="text-xs text-slate-500">
+            Simulate live prospect calls grounded in your CRM pipeline with turn-by-turn scoring.
+          </p>
+        )}
+      </div>
+
+      {activeCrmTab === 'pitch_coach' ? (
+        <SalesPitchCoachTab
+          organizationName={organizationName}
+          currency={currency}
+          leads={leads}
+          initialLeadId={pitchCoachLeadId}
+          onSaveSessionToLeadNotes={(leadId, noteBlock) => {
+            const target = leads.find((l) => l.id === leadId);
+            if (!target) return;
+            const existing = target.notes.trim();
+            onUpdateLead({
+              ...target,
+              notes: existing ? `${existing}\n\n${noteBlock}` : noteBlock,
+              lastActivity: 'Pitch call coached',
+            });
+            setCsvNotice(`Saved Pitch Coach scorecard summary to ${target.name}'s notes.`);
+            setTimeout(() => setCsvNotice(null), 3500);
+          }}
+          onLogAiActivity={onLogAiActivity}
+        />
+      ) : (
+      <>
       {/* Toolbar */}
       <div className="flex flex-col items-start justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4 xl:flex-row xl:items-center">
         <div className="flex flex-wrap items-center gap-3">
@@ -1016,8 +1357,24 @@ export const CrmModule: React.FC<CrmModuleProps> = ({
           </p>
           <button
             type="button"
+            onClick={() => {
+              setBulkMode((v) => !v);
+              setSelectedLeadIds([]);
+              setConfirmBulkDelete(false);
+            }}
+            className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
+              bulkMode
+                ? 'border-blue-600 bg-blue-600 text-white'
+                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700'
+            }`}
+          >
+            <CheckSquare className="h-3.5 w-3.5" />
+            {bulkMode ? 'Done Selecting' : 'Select Leads'}
+          </button>
+          <button
+            type="button"
             onClick={() => setShowTagsModal(true)}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
           >
             <Tag className="h-3.5 w-3.5 text-blue-600" />
             Tags ({leadTags.length})
@@ -1057,17 +1414,26 @@ export const CrmModule: React.FC<CrmModuleProps> = ({
             <Upload className="h-3.5 w-3.5" />
             Import CSV
           </button>
+          <button
+            type="button"
+            onClick={handleExportAnalyticsCsvReport}
+            title="Export formatted CSV report with lead records, KPIs, stage conversion, source, and owner analytics"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-800 transition-colors hover:bg-emerald-100 whitespace-nowrap"
+          >
+            <Download className="h-3.5 w-3.5 text-emerald-600" />
+            Export CSV Report
+          </button>
           <div className="relative" ref={exportMenuRef}>
             <button
               type="button"
               onClick={() => setShowExportMenu((v) => !v)}
               aria-haspopup="menu"
               aria-expanded={showExportMenu}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-800 transition-colors hover:bg-emerald-100 whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap"
             >
-              <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-600" />
-              Export CSV / Excel
-              <ChevronDown className={`h-3.5 w-3.5 text-emerald-600 transition-transform ${showExportMenu ? 'rotate-180' : ''}`} />
+              <FileSpreadsheet className="h-3.5 w-3.5 text-slate-600" />
+              More Exports
+              <ChevronDown className={`h-3.5 w-3.5 text-slate-500 transition-transform ${showExportMenu ? 'rotate-180' : ''}`} />
             </button>
 
             {showExportMenu && (
@@ -1075,6 +1441,18 @@ export const CrmModule: React.FC<CrmModuleProps> = ({
                 role="menu"
                 className="absolute right-0 z-30 mt-1.5 w-64 overflow-hidden rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg"
               >
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={handleExportAnalyticsCsvReport}
+                  className="flex w-full items-start gap-2.5 rounded-lg px-3 py-2 text-left transition-colors hover:bg-emerald-50/70"
+                >
+                  <Download className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
+                  <div>
+                    <p className="text-xs font-semibold text-slate-900">Analytics CSV Report (.csv)</p>
+                    <p className="text-[11px] text-slate-500">KPIs, stage metrics &amp; {filteredLeads.length} leads</p>
+                  </div>
+                </button>
                 <button
                   type="button"
                   role="menuitem"
@@ -1095,8 +1473,8 @@ export const CrmModule: React.FC<CrmModuleProps> = ({
                 >
                   <Download className="mt-0.5 h-4 w-4 shrink-0 text-slate-700" />
                   <div>
-                    <p className="text-xs font-semibold text-slate-900">Download CSV (.csv)</p>
-                    <p className="text-[11px] text-slate-500">Instant UTF-8 export ({filteredLeads.length} leads)</p>
+                    <p className="text-xs font-semibold text-slate-900">Raw Leads CSV (.csv)</p>
+                    <p className="text-[11px] text-slate-500">Flat UTF-8 table ({filteredLeads.length} leads)</p>
                   </div>
                 </button>
                 <div className="my-1 border-t border-slate-100" />
@@ -1255,11 +1633,157 @@ export const CrmModule: React.FC<CrmModuleProps> = ({
         </div>
       </section>
 
+      {/* Bulk Selection Action Bar */}
+      {(bulkMode || selectedLeadIds.length > 0) && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-blue-200 bg-blue-50/65 px-4 py-2.5 text-xs dark:border-blue-800/70 dark:bg-blue-950/40">
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => {
+                const visibleIds = filteredLeads.map((l) => l.id);
+                const allSelected =
+                  visibleIds.length > 0 && visibleIds.every((id) => selectedLeadIds.includes(id));
+                setSelectedLeadIds(allSelected ? [] : visibleIds);
+                setConfirmBulkDelete(false);
+              }}
+              className="inline-flex items-center gap-1.5 font-semibold text-slate-800 hover:text-blue-700 dark:text-slate-100 dark:hover:text-blue-300"
+            >
+              {filteredLeads.length > 0 &&
+              filteredLeads.every((l) => selectedLeadIds.includes(l.id)) ? (
+                <CheckSquare className="h-4 w-4 text-blue-600" />
+              ) : (
+                <Square className="h-4 w-4 text-slate-400" />
+              )}
+              {selectedLeadIds.length > 0
+                ? `${selectedLeadIds.length} lead${selectedLeadIds.length === 1 ? '' : 's'} selected`
+                : `Select all ${filteredLeads.length} shown`}
+            </button>
+            {selectedLeadIds.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedLeadIds([]);
+                  setConfirmBulkDelete(false);
+                }}
+                className="font-medium text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
+              >
+                Clear
+              </button>
+            )}
+          </div>
+
+          {selectedLeadIds.length > 0 && (
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                aria-label="Bulk move selected leads to stage"
+                defaultValue=""
+                onChange={(e) => {
+                  const stage = e.target.value as LeadStage;
+                  if (!stage) return;
+                  if (onBulkMoveLeadStage) {
+                    onBulkMoveLeadStage(selectedLeadIds, stage);
+                  } else {
+                    selectedLeadIds.forEach((id) => onMoveLeadStage(id, stage));
+                  }
+                  setSelectedLeadIds([]);
+                  e.target.value = '';
+                }}
+                className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-800 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+              >
+                <option value="">Move stage...</option>
+                {STAGES.map((st) => (
+                  <option key={st} value={st}>
+                    {st}
+                  </option>
+                ))}
+              </select>
+
+              {onBulkUpdateLeadScore && (
+                <select
+                  aria-label="Bulk set selected leads temperature"
+                  defaultValue=""
+                  onChange={(e) => {
+                    const score = e.target.value as LeadScore;
+                    if (!score) return;
+                    onBulkUpdateLeadScore(selectedLeadIds, score);
+                    setSelectedLeadIds([]);
+                    e.target.value = '';
+                  }}
+                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-800 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                >
+                  <option value="">Set score...</option>
+                  <option value="Hot">Hot</option>
+                  <option value="Warm">Warm</option>
+                  <option value="Cold">Cold</option>
+                </select>
+              )}
+
+              <button
+                type="button"
+                onClick={() => {
+                  const selectedRows = filteredLeads.filter((l) => selectedLeadIds.includes(l.id));
+                  const cols = CSV_COLUMNS.slice(0, 8);
+                  const headers = cols.map((c) => c.label);
+                  const rows = selectedRows.map((lead) =>
+                    cols.map((c) => c.getValue(lead))
+                  );
+                  const blob = buildCsvBlob(headers, rows);
+                  downloadBlob(blob, `selected-leads-${selectedRows.length}.csv`);
+                }}
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+              >
+                <Download className="h-3.5 w-3.5" />
+                Export CSV
+              </button>
+
+              {confirmBulkDelete ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (onBulkDeleteLeads) {
+                      onBulkDeleteLeads(selectedLeadIds);
+                    } else {
+                      selectedLeadIds.forEach((id) => onDeleteLead(id));
+                    }
+                    setSelectedLeadIds([]);
+                    setConfirmBulkDelete(false);
+                  }}
+                  className="rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-700"
+                >
+                  Confirm Delete ({selectedLeadIds.length})
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setConfirmBulkDelete(true)}
+                  className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100 dark:border-rose-800 dark:bg-rose-950/60 dark:text-rose-300"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  Delete
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Kanban Board */}
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">
         {STAGES.map((stage, stageIdx) => {
           const stageLeads = filteredLeads.filter((l) => l.stage === stage);
           const stageValue = stageLeads.reduce((acc, l) => acc + l.value, 0);
+          const totalInStageUnfiltered = leads.filter((l) => l.stage === stage).length;
+          const isFilteredView = filteredLeads.length !== leads.length;
+          const filteredPipelineTotal = filteredLeads.reduce((acc, l) => acc + l.value, 0);
+          const sharePct =
+            filteredPipelineTotal > 0
+              ? Math.round((stageValue / filteredPipelineTotal) * 100)
+              : 0;
+          const leadCountLabel = isFilteredView
+            ? `${stageLeads.length} of ${totalInStageUnfiltered} ${
+                totalInStageUnfiltered === 1 ? 'lead' : 'leads'
+              }`
+            : `${stageLeads.length} ${stageLeads.length === 1 ? 'lead' : 'leads'}`;
           const isDropZone = dropTargetStage === stage;
           const isFocused = focusedStage === stage;
           const isDimmed = focusedStage !== null && !isFocused;
@@ -1285,15 +1809,29 @@ export const CrmModule: React.FC<CrmModuleProps> = ({
                   ? 'border-blue-400 bg-blue-50/50'
                   : isFocused
                     ? `${STAGE_STYLES[stage].activeRing} ring-1 ring-slate-300/60`
-                    : 'border-slate-200 bg-slate-100/70'
+                    : 'border-slate-200 bg-slate-100/70 dark:border-slate-800 dark:bg-slate-900/60'
               } ${isDimmed ? 'opacity-60' : 'opacity-100'}`}
             >
-              <div className="mb-3 flex items-center justify-between px-1">
-                <div>
-                  <h2 className="font-display text-sm font-semibold text-slate-900">{stage}</h2>
-                  <p className="font-mono text-[11px] text-slate-500 tabular-nums">
-                    {stageLeads.length} deals · {formatCurrency(stageValue)}
+              <div className="mb-3 border-b border-slate-200/80 px-1 pb-3 dark:border-slate-800">
+                <div
+                  className={`mb-2.5 h-0.5 w-full rounded-full ${STAGE_STYLES[stage].bar}`}
+                  aria-hidden="true"
+                />
+                <div className="flex items-baseline justify-between gap-2">
+                  <h2 className="truncate font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
+                    {stage}
+                  </h2>
+                  <span className="shrink-0 font-mono text-[11px] font-medium text-slate-600 tabular-nums whitespace-nowrap dark:text-slate-400">
+                    {leadCountLabel}
+                  </span>
+                </div>
+                <div className="mt-1 flex items-baseline justify-between gap-2">
+                  <p className="font-mono text-base font-semibold tracking-tight text-slate-900 tabular-nums dark:text-slate-100">
+                    {formatCurrency(stageValue, currency)}
                   </p>
+                  <span className="shrink-0 font-mono text-[11px] text-slate-500 tabular-nums whitespace-nowrap dark:text-slate-400">
+                    {sharePct}% of pipeline
+                  </span>
                 </div>
               </div>
 
@@ -1306,30 +1844,67 @@ export const CrmModule: React.FC<CrmModuleProps> = ({
                   stageLeads.map((lead) => {
                     const scoreMeta = getScoreBadge(lead.score);
                     const ScoreIcon = scoreMeta.icon;
+                    const isCardSelected = selectedLeadIds.includes(lead.id);
                     return (
                       <div
                         key={lead.id}
-                        draggable
-                        onDragStart={() => setDraggedLeadId(lead.id)}
+                        draggable={!bulkMode}
+                        onDragStart={() => {
+                          if (!bulkMode) setDraggedLeadId(lead.id);
+                        }}
                         onDragEnd={() => {
                           setDraggedLeadId(null);
                           setDropTargetStage(null);
                         }}
-                        className="cursor-grab rounded-lg border border-slate-200 bg-white p-3.5 transition-colors hover:border-blue-300 active:cursor-grabbing"
+                        className={`rounded-lg border p-3.5 transition-colors ${
+                          isCardSelected
+                            ? 'border-blue-500 bg-blue-50/40 dark:border-blue-500 dark:bg-blue-950/40'
+                            : 'border-slate-200 bg-white hover:border-blue-300 dark:border-slate-700 dark:bg-slate-900 dark:hover:border-blue-500/70'
+                        } ${bulkMode ? 'cursor-pointer' : 'cursor-grab active:cursor-grabbing'}`}
                       >
                         <div className="flex items-start justify-between gap-2">
+                          {bulkMode && (
+                            <button
+                              type="button"
+                              aria-label={isCardSelected ? `Deselect ${lead.name}` : `Select ${lead.name}`}
+                              onClick={() => {
+                                setConfirmBulkDelete(false);
+                                setSelectedLeadIds((prev) =>
+                                  prev.includes(lead.id)
+                                    ? prev.filter((id) => id !== lead.id)
+                                    : [...prev, lead.id]
+                                );
+                              }}
+                              className="mt-0.5 shrink-0 text-slate-400 hover:text-blue-600"
+                            >
+                              {isCardSelected ? (
+                                <CheckSquare className="h-4 w-4 text-blue-600" />
+                              ) : (
+                                <Square className="h-4 w-4" />
+                              )}
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => {
+                              if (bulkMode) {
+                                setConfirmBulkDelete(false);
+                                setSelectedLeadIds((prev) =>
+                                  prev.includes(lead.id)
+                                    ? prev.filter((id) => id !== lead.id)
+                                    : [...prev, lead.id]
+                                );
+                                return;
+                              }
                               setAiError(null);
                               setSelectedLeadId(lead.id);
                             }}
                             className="min-w-0 flex-1 text-left"
                           >
-                            <p className="truncate font-display text-sm font-semibold text-slate-900 hover:text-blue-700">
+                            <p className="truncate font-display text-sm font-semibold text-slate-900 hover:text-blue-700 dark:text-slate-100 dark:hover:text-blue-400">
                               {lead.name}
                             </p>
-                            <p className="truncate text-xs text-slate-500">{lead.company}</p>
+                            <p className="truncate text-xs text-slate-500 dark:text-slate-400">{lead.company}</p>
                           </button>
 
                           <span
@@ -1460,6 +2035,8 @@ export const CrmModule: React.FC<CrmModuleProps> = ({
           );
         })}
       </div>
+      </>
+      )}
 
       {/* Contact Details Drawer with AI Lead-Score Reasoning & Outreach Drafter */}
       {selectedLead && (
@@ -1720,6 +2297,46 @@ export const CrmModule: React.FC<CrmModuleProps> = ({
                   </div>
                 )}
               </div>
+
+              {/* AI Personalized Cold Email & Follow-Up Sequence Generator */}
+              {(() => {
+                const leadEmailLower = selectedLead.email.toLowerCase();
+                const leadCompanyLower = selectedLead.company.toLowerCase();
+                const seqConversations = conversations.filter(
+                  (c) =>
+                    c.linkedLeadId === selectedLead.id ||
+                    c.email.toLowerCase() === leadEmailLower
+                );
+                const seqInvoices = invoices.filter(
+                  (inv) =>
+                    inv.linkedLeadId === selectedLead.id ||
+                    inv.clientEmail.toLowerCase() === leadEmailLower ||
+                    inv.clientName.toLowerCase() === leadCompanyLower
+                );
+                const seqAppointments = appointments.filter(
+                  (apt) =>
+                    apt.clientEmail.toLowerCase() === leadEmailLower ||
+                    apt.company.toLowerCase() === leadCompanyLower
+                );
+                const seqTagNames = (selectedLead.tags ?? [])
+                  .map((id) => tagMap.get(id)?.name)
+                  .filter(Boolean) as string[];
+
+                return (
+                  <LeadEmailSequenceCard
+                    organizationName={organizationName}
+                    currency={currency}
+                    lead={selectedLead}
+                    leadTagNames={seqTagNames}
+                    relatedConversations={seqConversations}
+                    relatedInvoices={seqInvoices}
+                    relatedAppointments={seqAppointments}
+                    onUpdateLead={onUpdateLead}
+                    onSaveEmailTemplate={onSaveEmailTemplate}
+                    onLogAiActivity={onLogAiActivity}
+                  />
+                );
+              })()}
 
               <div className="space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-4 text-xs">
                 <div className="flex items-center gap-2 text-slate-700">
@@ -2282,7 +2899,19 @@ export const CrmModule: React.FC<CrmModuleProps> = ({
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-2.5 pt-1">
+              <div className="grid grid-cols-1 gap-2.5 pt-1 sm:grid-cols-3">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPitchCoachLeadId(selectedLead.id);
+                    setActiveCrmTab('pitch_coach');
+                    setSelectedLeadId(null);
+                  }}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2.5 text-xs font-semibold text-blue-700 hover:bg-blue-100"
+                >
+                  <Phone className="h-3.5 w-3.5" />
+                  Practice Pitch
+                </button>
                 <button
                   type="button"
                   onClick={() => {
